@@ -174,11 +174,18 @@ impl BodyInfer<'_> {
             too_many: false,
         };
         let mut next_positional = 0;
+        let mut seen_named = false;
 
         for (label, value) in args {
             match label {
                 None => {
-                    if next_positional < n_params {
+                    // A positional argument after a named one is E1107 (already reported
+                    // by the parser): infer it without a slot, so it cannot overwrite a
+                    // named argument's slot or add count and type cascades (#954).
+                    if seen_named {
+                        assigned.extra.push(value);
+                        assigned.reported = true;
+                    } else if next_positional < n_params {
                         assigned.slots[next_positional] = Some(value);
                     } else {
                         assigned.extra.push(value);
@@ -187,6 +194,7 @@ impl BodyInfer<'_> {
                     next_positional += 1;
                 }
                 Some(label) => {
+                    seen_named = true;
                     match label_slot(callee_name, labels, &assigned.slots, &label.name) {
                         Ok(i) => assigned.slots[i] = Some(value),
                         Err(kind) => {

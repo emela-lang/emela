@@ -1,0 +1,29 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/types.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E1107]: positional arguments cannot follow named arguments
+   ╭─[ main.emel:9:17 ]
+   │
+ 9 │     User(id: x, n) -> "#{x} #{n}"
+   │                 ┬  
+   │                 ╰── 
+───╯
+
+error[E1107]: positional arguments cannot follow named arguments
+    ╭─[ main.emel:15:34 ]
+    │
+ 15 │   dbg(connect(host: "localhost", 5432))
+    │                                  ──┬─  
+    │                                    ╰─── 
+────╯
+
+warning[W3101]: unreachable match arm
+    ╭─[ main.emel:10:5 ]
+    │
+ 10 │     _ -> ""
+    │     ┬  
+    │     ╰── 
+────╯
+
+2 errors, 1 warning

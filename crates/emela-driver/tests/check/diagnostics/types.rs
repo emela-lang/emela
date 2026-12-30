@@ -47,6 +47,41 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// A positional argument after a named one is only E1107, in a call and in a constructor
+/// pattern alike ([`fn.args`]): it neither overwrites the named argument's slot nor adds
+/// count and type cascades (#954).
+#[test]
+fn positional_after_named_is_only_e1107() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r##"type User(id: Int, name: String)
+
+fn connect(host: String, port: Int) -> String {
+  "#{host}:#{port}"
+}
+
+fn show(u: User) -> String {
+  u match {
+    User(id: x, n) -> "#{x} #{n}"
+    _ -> ""
+  }
+}
+
+fn main() {
+  dbg(connect(host: "localhost", 5432))
+  dbg(show(User(1, "Ada")))
+  ()
+}
+"##,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// An expression on the left of a binding is E1111. What is wrong in it is not reported, and it
 /// changes nothing of what is reported of the rest: `»` is at the binding, and the rest is compared
 /// with the same program without it.

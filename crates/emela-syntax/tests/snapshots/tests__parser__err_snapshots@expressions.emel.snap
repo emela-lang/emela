@@ -3,8 +3,8 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/expressions.emel
 ---
-ROOT@0..122
-  FN_DECL@0..121
+ROOT@0..156
+  FN_DECL@0..155
     FN_KW@0..2 "fn"
     WHITESPACE@2..3 " "
     LOWER_NAME@3..4 "f"
@@ -12,7 +12,7 @@ ROOT@0..122
       L_PAREN@4..5 "("
       R_PAREN@5..6 ")"
     WHITESPACE@6..7 " "
-    BLOCK_EXPR@7..121
+    BLOCK_EXPR@7..155
       L_BRACE@7..8 "{"
       NEWLINE@8..9 "\n"
       WHITESPACE@9..11 "  "
@@ -52,83 +52,119 @@ ROOT@0..122
           R_PAREN@54..55 ")"
       NEWLINE@55..56 "\n"
       WHITESPACE@56..58 "  "
-      BINDING@58..67
-        BIN_EXPR@58..63
-          NAME_REF@58..59
-            LOWER_NAME@58..59 "a"
-          WHITESPACE@59..60 " "
-          PLUS@60..61 "+"
-          WHITESPACE@61..62 " "
-          NAME_REF@62..63
-            LOWER_NAME@62..63 "b"
-        WHITESPACE@63..64 " "
-        EQ@64..65 "="
+      MATCH_EXPR@58..89
+        NAME_REF@58..59
+          LOWER_NAME@58..59 "u"
+        WHITESPACE@59..60 " "
+        MATCH_KW@60..65 "match"
         WHITESPACE@65..66 " "
-        LITERAL@66..67
-          INT@66..67 "1"
-      NEWLINE@67..68 "\n"
-      WHITESPACE@68..70 "  "
-      CALL_EXPR@70..83
-        NAME_REF@70..71
-          LOWER_NAME@70..71 "g"
-        ARG_LIST@71..83
-          L_PAREN@71..72 "("
-          UNDERSCORE_EXPR@72..73
-            UNDERSCORE@72..73 "_"
-          COMMA@73..74 ","
-          WHITESPACE@74..75 " "
-          LIST_EXPR@75..82
-            L_BRACK@75..76 "["
-            NAME_REF@76..77
-              LOWER_NAME@76..77 "x"
-            COMMA@77..78 ","
-            WHITESPACE@78..79 " "
-            REST_EXPR@79..81
-              DOT2@79..81 ".."
-            R_BRACK@81..82 "]"
-          R_PAREN@82..83 ")"
-      NEWLINE@83..84 "\n"
-      WHITESPACE@84..86 "  "
-      BINDING@86..99
-        LIST_EXPR@86..94
-          L_BRACK@86..87 "["
-          REST_EXPR@87..93
-            DOT2@87..89 ".."
-            NAME_REF@89..93
-              LOWER_NAME@89..93 "rest"
-          R_BRACK@93..94 "]"
-        WHITESPACE@94..95 " "
-        EQ@95..96 "="
-        WHITESPACE@96..97 " "
-        NAME_REF@97..99
-          LOWER_NAME@97..99 "xs"
-      NEWLINE@99..100 "\n"
-      WHITESPACE@100..102 "  "
-      IF_EXPR@102..119
-        IF_KW@102..104 "if"
-        WHITESPACE@104..105 " "
-        NAME_REF@105..106
-          LOWER_NAME@105..106 "x"
-        WHITESPACE@106..107 " "
-        BLOCK_EXPR@107..112
-          L_BRACE@107..108 "{"
+        MATCH_ARM_LIST@66..89
+          L_BRACE@66..67 "{"
+          WHITESPACE@67..68 " "
+          MATCH_ARM@68..87
+            VARIANT_PAT@68..82
+              PATH@68..72
+                TYPE_NAME@68..72 "User"
+              PAT_ARG_LIST@72..82
+                L_PAREN@72..73 "("
+                FIELD_PAT@73..78
+                  LOWER_NAME@73..75 "id"
+                  COLON@75..76 ":"
+                  WHITESPACE@76..77 " "
+                  IDENT_PAT@77..78
+                    LOWER_NAME@77..78 "x"
+                COMMA@78..79 ","
+                WHITESPACE@79..80 " "
+                IDENT_PAT@80..81
+                  LOWER_NAME@80..81 "n"
+                R_PAREN@81..82 ")"
+            WHITESPACE@82..83 " "
+            THIN_ARROW@83..85 "->"
+            WHITESPACE@85..86 " "
+            NAME_REF@86..87
+              LOWER_NAME@86..87 "n"
+          WHITESPACE@87..88 " "
+          R_BRACE@88..89 "}"
+      NEWLINE@89..90 "\n"
+      WHITESPACE@90..92 "  "
+      BINDING@92..101
+        BIN_EXPR@92..97
+          NAME_REF@92..93
+            LOWER_NAME@92..93 "a"
+          WHITESPACE@93..94 " "
+          PLUS@94..95 "+"
+          WHITESPACE@95..96 " "
+          NAME_REF@96..97
+            LOWER_NAME@96..97 "b"
+        WHITESPACE@97..98 " "
+        EQ@98..99 "="
+        WHITESPACE@99..100 " "
+        LITERAL@100..101
+          INT@100..101 "1"
+      NEWLINE@101..102 "\n"
+      WHITESPACE@102..104 "  "
+      CALL_EXPR@104..117
+        NAME_REF@104..105
+          LOWER_NAME@104..105 "g"
+        ARG_LIST@105..117
+          L_PAREN@105..106 "("
+          UNDERSCORE_EXPR@106..107
+            UNDERSCORE@106..107 "_"
+          COMMA@107..108 ","
           WHITESPACE@108..109 " "
-          LITERAL@109..110
-            INT@109..110 "1"
-          WHITESPACE@110..111 " "
-          R_BRACE@111..112 "}"
-        WHITESPACE@112..113 " "
-        ELSE_KW@113..117 "else"
-        WHITESPACE@117..118 " "
-        LITERAL@118..119
-          INT@118..119 "2"
-      NEWLINE@119..120 "\n"
-      R_BRACE@120..121 "}"
-  NEWLINE@121..122 "\n"
+          LIST_EXPR@109..116
+            L_BRACK@109..110 "["
+            NAME_REF@110..111
+              LOWER_NAME@110..111 "x"
+            COMMA@111..112 ","
+            WHITESPACE@112..113 " "
+            REST_EXPR@113..115
+              DOT2@113..115 ".."
+            R_BRACK@115..116 "]"
+          R_PAREN@116..117 ")"
+      NEWLINE@117..118 "\n"
+      WHITESPACE@118..120 "  "
+      BINDING@120..133
+        LIST_EXPR@120..128
+          L_BRACK@120..121 "["
+          REST_EXPR@121..127
+            DOT2@121..123 ".."
+            NAME_REF@123..127
+              LOWER_NAME@123..127 "rest"
+          R_BRACK@127..128 "]"
+        WHITESPACE@128..129 " "
+        EQ@129..130 "="
+        WHITESPACE@130..131 " "
+        NAME_REF@131..133
+          LOWER_NAME@131..133 "xs"
+      NEWLINE@133..134 "\n"
+      WHITESPACE@134..136 "  "
+      IF_EXPR@136..153
+        IF_KW@136..138 "if"
+        WHITESPACE@138..139 " "
+        NAME_REF@139..140
+          LOWER_NAME@139..140 "x"
+        WHITESPACE@140..141 " "
+        BLOCK_EXPR@141..146
+          L_BRACE@141..142 "{"
+          WHITESPACE@142..143 " "
+          LITERAL@143..144
+            INT@143..144 "1"
+          WHITESPACE@144..145 " "
+          R_BRACE@145..146 "}"
+        WHITESPACE@146..147 " "
+        ELSE_KW@147..151 "else"
+        WHITESPACE@151..152 " "
+        LITERAL@152..153
+          INT@152..153 "2"
+      NEWLINE@153..154 "\n"
+      R_BRACE@154..155 "}"
+  NEWLINE@155..156 "\n"
 error[E1106]@17..18: comparison operators cannot be chained
 error[E1107]@43..44: positional arguments cannot follow named arguments
-error[E1111]@58..63: invalid left-hand side of binding: expected a pattern
-error[E1110]@72..73: `_` can only be used in patterns
-error[E1110]@79..81: `..` without an expression can only be used in patterns
-error[E1104]@87..89: `..` needs at least one element before it
-error[E1101]@118..119: expected `{`
+error[E1107]@80..81: positional arguments cannot follow named arguments
+error[E1111]@92..97: invalid left-hand side of binding: expected a pattern
+error[E1110]@106..107: `_` can only be used in patterns
+error[E1110]@113..115: `..` without an expression can only be used in patterns
+error[E1104]@121..123: `..` needs at least one element before it
+error[E1101]@152..153: expected `{`
