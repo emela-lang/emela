@@ -112,3 +112,86 @@ proptest! {
         prop_assert_eq!(parse_markup(&src).syntax().text().to_string(), src);
     }
 }
+
+#[test]
+fn features_follow_the_extension_without_resetting_ensure() {
+    use std::path::Path;
+    for ensure in [true, false] {
+        let features = SyntaxFeatures::new(|name| name == emela_syntax::ENSURE && ensure);
+        let view = features.in_file(Path::new("page.emelx"));
+        assert_eq!(
+            view,
+            SyntaxFeatures {
+                markup: true,
+                ensure,
+                ..Default::default()
+            }
+        );
+        assert_eq!(view.in_file(Path::new("page.emel")), features);
+        assert_eq!(view.in_file(Path::new("page")), features);
+    }
+}
+
+/// Braces of an Emela block do not end the surrounding markup hole.
+#[test]
+fn nested_blocks_in_markup_holes() {
+    let expr = "if ready { name } else { other }";
+    let src = format!("fn f() {{ <p title={{{expr}}}>{{{expr}}}!</p> }}");
+    let parsed = parse_markup(&src);
+    assert_eq!(parsed.diagnostics(), [], "{}", parsed.debug_dump());
+    let holes: Vec<_> = parsed
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::MARKUP_HOLE)
+        .map(|n| n.text().to_string())
+        .collect();
+    assert_eq!(holes, [format!("{{{expr}}}"), format!("{{{expr}}}")]);
+}
+
+/// At EOF keep the first bad character in *each* open tag. Later errors
+/// may just be code that was misread as part of the tag.
+#[test]
+fn unclosed_tags_keep_their_first_lexical_error() {
+    use emela_syntax::{DiagnosticCode, lex_with};
+    let src = "<outer// ><inner?? ";
+    let lexed = lex_with(src, MARKUP);
+    let errors: Vec<_> = lexed
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, usize::from(d.range.start()), &src[d.range]))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            (DiagnosticCode::MarkupText, src.find('/').unwrap(), "/"),
+            (DiagnosticCode::MarkupText, src.find('?').unwrap(), "?"),
+        ]
+    );
+}
+
+#[test]
+fn unclosed_elements_and_fragments_point_to_the_opening_delimiter() {
+    for opening in ["<title", "<"] {
+        let src = format!("fn f() {{ {opening}>text");
+        let parsed = parse_markup(&src);
+        let ranges: Vec<_> = parsed
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == emela_syntax::DiagnosticCode::MarkupUnclosed)
+            .map(|d| &src[d.range])
+            .collect();
+        assert_eq!(ranges, [opening], "{}", parsed.debug_dump());
+    }
+}
+
+#[test]
+fn literal_less_than_in_text_is_an_error_not_a_new_element() {
+    let src = "<p>1 < 2</p>";
+    let lexed = emela_syntax::lex_with(src, MARKUP);
+    let [error] = lexed.diagnostics.as_slice() else {
+        panic!("{lexed:?}")
+    };
+    assert_eq!(error.code, emela_syntax::DiagnosticCode::MarkupText);
+    assert_eq!(&src[error.range], "<");
+    assert_eq!(usize::from(error.range.start()), src.find("< 2").unwrap());
+}

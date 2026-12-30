@@ -1093,3 +1093,24 @@ fn item_error(p: &mut Parser<'_>, m: Marker, message: &str) {
     }
     m.complete(p, ERROR);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bare variant needs no annotation lookahead. An annotation can
+    /// introduce either another variant or the declaration after an unclosed enum.
+    #[test]
+    fn annotated_variant_lookahead_does_not_consume_the_next_item() {
+        for (src, expected) in [
+            ("Red", false),
+            ("@tag(\"red\")\nRed", true),
+            ("@test\nfn red() {}", false),
+            ("@tag(\"red\"", false),
+        ] {
+            let parser = Parser::new(src, &crate::lex(src).tokens);
+            assert_eq!(at_annotated_variant(&parser), expected, "{src}");
+            assert_eq!(parser.position(), 0);
+        }
+    }
+}
