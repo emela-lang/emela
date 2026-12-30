@@ -764,7 +764,7 @@ Concurrency (`[task]`). Used with `import Std.Task.{Tasks}`.
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Task` | `@external type Task[A] uses Tasks` | runtime | A task started in a group. A capability-bound type of Tasks: cannot leave the with of the group (`[task.group]`) |
+| `Task` | `@intrinsic type Task[A] uses Tasks` | intrinsic | A task started in a group. A capability-bound type of Tasks: cannot leave the with of the group (`[task.group]`) |
 | `Tasks` (effect) | `@intrinsic effect Tasks[E, R] { fn start[A](f: fn() -> A fails E uses { R }) -> Task[A]; suspend fn join[A](task: Task[A]) -> A }` | built-in | The capability to start tasks whose results are awaited, and to wait for them. Only the handler `Tasks` provides it |
 | `Spawn` | `@intrinsic effect Spawn[E, R] { fn start(f: fn() -> () fails E uses { R }) -> () }` | built-in | The capability to start tasks whose results are not awaited. Only `Background` provides it |
 | `Tasks` (handler) | `@intrinsic handler Tasks[E, R]: Tasks[E, R]` | intrinsic | When the body ends, interrupts the tasks left and waits until they have unwound. A failure of a task interrupts its siblings and fails the with |

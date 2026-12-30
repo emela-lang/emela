@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-30 (A host type is not bound to a capability)
+
+- `[kw.annotation]`, `[type.rules]`, `[ext.host-type]`, `[trait.builtin]`, `[grammar.decl]`, `[task.group]`, `[api.std.task]`, `[diag.list]`: An `@external type` can no longer have `uses E` (E5007). A capability-bound type is then never a boundary type, and its values cannot leave the with of the capability through an external function. `Task` of `Std.Task`, whose values the runtime represents, is declared with `@intrinsic` instead of `@external`. Adopted in the proposal `external-type-uses` (emela-lang/spec#184).
+
 ## 2026-12-30 (An error does not hold a capability)
 
 - `[error.decl]`, `[effect.use]`, `[effect.escape]`, `[type.rules]`, `[diag.list]`: The type of a field of an error cannot hold a capability type or a capability-bound type. A capability then has no way out of its with in an error, and the check is at the declaration of the error. Adopted in the proposal `error-capabilities` (emela-lang/spec#151).
