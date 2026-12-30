@@ -654,6 +654,15 @@ impl Printer {
                     let mut before = RcDoc::nil();
                     for block in removed.iter().rev() {
                         if let Some(open) = child_token(block, L_BRACE) {
+                            // In the old form, comments around the removed `{` would break
+                            // the line after the new `|...|`; hold them with the parameter
+                            // comments.
+                            if node.first_token().is_some_and(|t| t.kind() == FN_KW) {
+                                let leading = self.hold_leading(&open);
+                                self.param_comments.extend(leading);
+                                let held = self.hold_trailing(&open);
+                                self.param_comments.extend(held);
+                            }
                             before = before.append(self.tok_as(&open, RcDoc::nil()));
                         }
                     }
@@ -662,18 +671,48 @@ impl Printer {
                     } else {
                         LambdaBody::Expr(self.node(&stripped))
                     };
+                    // Whether the body ended with a trailing comment of its own.
+                    let after_body = self.pending;
+                    let mut tail: Vec<String> = Vec::new();
                     let mut after = RcDoc::nil();
                     for block in &removed {
                         if let Some(close) = child_token(block, R_BRACE) {
+                            // Trailings of the removed braces share the tail printing
+                            // below when the body or the parameter list already ends
+                            // with held comments: on one line they would merge into the
+                            // preceding line comment.
+                            if after_body || !self.param_comments.is_empty() {
+                                let held = self.hold_trailing(&close);
+                                tail.extend(held);
+                            }
                             after = after.append(self.tok_as(&close, RcDoc::nil()));
                         }
+                    }
+                    // Comments held from the parameter list, and trailing ones of the
+                    // removed braces, go after the body, in source order. One line
+                    // comment per line; the first stays on the body's line when the body
+                    // has no trailing comment of its own.
+                    let mut held = std::mem::take(&mut self.param_comments);
+                    held.extend(tail);
+                    let mut tail_doc = RcDoc::nil();
+                    for (i, comment) in held.iter().enumerate() {
+                        if i == 0 && !after_body {
+                            tail_doc = tail_doc.append(" ").append(text(comment));
+                        } else {
+                            tail_doc = tail_doc.append(RcDoc::hardline()).append(text(comment));
+                        }
+                    }
+                    if !held.is_empty() {
+                        self.pending = true;
                     }
                     match &mut printed {
                         LambdaBody::Block(block) => {
                             block.open = before.append(block.open.clone());
-                            block.close = block.close.clone().append(after);
+                            block.close = block.close.clone().append(tail_doc).append(after);
                         }
-                        LambdaBody::Expr(expr) => *expr = before.append(expr.clone()).append(after),
+                        LambdaBody::Expr(expr) => {
+                            *expr = before.append(expr.clone()).append(tail_doc).append(after)
+                        }
                     }
                     body = Some(printed);
                 }
@@ -691,6 +730,13 @@ impl Printer {
         let empty = !children.iter().any(|c| c.kind() == PARAM);
         let last_param = children.iter().rposition(|c| c.kind() == PARAM);
         let last = children.len().saturating_sub(1);
+        // The old form `fn(...)` becomes `|...|`: a comment trailing its `(` or a comma
+        // would force a newline inside the new list, which ends the statement outside
+        // brackets (`[lex.continuation]`). Hold such comments for after the body (#1653).
+        let old_form = children
+            .iter()
+            .find_map(|c| c.as_token())
+            .is_some_and(|t| t.kind() == L_PAREN);
         let mut out = RcDoc::nil();
         for (i, child) in children.iter().enumerate() {
             match child {
@@ -704,22 +750,65 @@ impl Printer {
                         _ if empty => text("||"),
                         _ => text("|"),
                     };
-                    out = out.append(self.tok_as(t, doc));
+                    if old_form {
+                        // Leading and trailing comments of the list's own tokens would
+                        // force line breaks inside the new list (see above).
+                        let leading = self.hold_leading(t);
+                        self.param_comments.extend(leading);
+                        let held = self.hold_trailing(t);
+                        self.param_comments.extend(held);
+                        out = out.append(self.tok_as(t, doc));
+                    } else if closing && empty {
+                        // The second `|` of `| |`: printing it would consume the pending
+                        // newline after a comment on the first `|`, and the space before
+                        // the body would then indent it by one extra space (#1653). Print
+                        // the comments around it here and leave the pending newline for
+                        // that space, as with a single `||`.
+                        let was_pending = self.pending;
+                        let leading = self.hold_leading(t);
+                        let trailing = self.hold_trailing(t);
+                        let mut doc = RcDoc::nil();
+                        for c in &leading {
+                            doc = doc.append(RcDoc::hardline()).append(text(c));
+                        }
+                        for (i, c) in trailing.iter().enumerate() {
+                            if i == 0 && leading.is_empty() && !was_pending {
+                                doc = doc.append(" ").append(text(c));
+                            } else {
+                                doc = doc.append(RcDoc::hardline()).append(text(c));
+                            }
+                        }
+                        if was_pending || !leading.is_empty() || !trailing.is_empty() {
+                            self.pending = true;
+                        }
+                        out = out.append(doc);
+                    } else {
+                        out = out.append(self.tok_as(t, doc));
+                    }
                 }
-                rowan::NodeOrToken::Node(n) => out = out.append(self.closure_param(n)),
+                rowan::NodeOrToken::Node(n) => out = out.append(self.closure_param(n, old_form)),
             }
         }
         out
     }
 
-    fn closure_param(&mut self, node: &SyntaxNode) -> Doc {
+    fn closure_param(&mut self, node: &SyntaxNode, hold_comments: bool) -> Doc {
         let mut out = RcDoc::nil();
         for child in significant_children(node) {
             match child {
-                rowan::NodeOrToken::Token(t) if t.kind() == COLON => {
-                    out = out.append(self.tok(&t)).append(" ");
+                rowan::NodeOrToken::Token(t) => {
+                    if hold_comments {
+                        let leading = self.hold_leading(&t);
+                        self.param_comments.extend(leading);
+                        let held = self.hold_trailing(&t);
+                        self.param_comments.extend(held);
+                    }
+                    if t.kind() == COLON {
+                        out = out.append(self.tok(&t)).append(" ");
+                    } else {
+                        out = out.append(self.tok(&t));
+                    }
                 }
-                rowan::NodeOrToken::Token(t) => out = out.append(self.tok(&t)),
                 rowan::NodeOrToken::Node(n) if pipe_outside_brackets(&n) => {
                     out = out.append("(").append(self.node(&n)).append(")");
                 }

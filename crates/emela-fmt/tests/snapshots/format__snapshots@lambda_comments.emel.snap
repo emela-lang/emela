@@ -1,0 +1,15 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/lambda_comments.emel
+---
+fn call(f: fn() -> Int) -> Int { f() }
+
+@test
+fn invokes() {
+  assert call(
+    || # zero arguments
+    42,
+  )
+    == 42
+}
