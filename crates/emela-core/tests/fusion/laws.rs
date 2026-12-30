@@ -302,86 +302,100 @@ struct Case {
     expansion: Option<&'static str>,
 }
 
-/// The cases, one per implemented law, in pipeline order.
-const CASES: [Case; 17] = [
-    Case {
+// Keep the registry check and the individual tests on the same list. Each test lowers
+// the two sides at most once, and nextest can schedule the laws independently.
+macro_rules! cases {
+    ($($name:ident: $case:expr),+ $(,)?) => {
+        const CASES: &[Case] = &[$($case),+];
+
+        $(
+            #[test]
+            fn $name() {
+                check_law(&$case);
+            }
+        )+
+    };
+}
+
+cases! {
+    option_or: Case {
         id: LawId::OptionOr,
         input: OPTION_OR_INPUT,
         entry: "get_or",
         fused: &["@$Array.get_or"],
         expansion: Some(ARRAY_GET_MATCH_INPUT),
     },
-    Case {
+    array_get_match: Case {
         id: LawId::ArrayGetMatch,
         input: ARRAY_GET_MATCH_INPUT,
         entry: "get_or",
         fused: &["@$Array.load_unchecked", "@Std.Array.size"],
         expansion: None,
     },
-    Case {
+    bytes_option_or: Case {
         id: LawId::BytesOptionOr,
         input: BYTES_OPTION_OR_INPUT,
         entry: "get_or",
         fused: &["@$Bytes.get_or"],
         expansion: Some(BYTES_GET_MATCH_INPUT),
     },
-    Case {
+    bytes_get_match: Case {
         id: LawId::BytesGetMatch,
         input: BYTES_GET_MATCH_INPUT,
         entry: "get_or",
         fused: &["@$Bytes.get_or"],
         expansion: Some(BYTES_GET_MATCH_EXPANSION),
     },
-    Case {
+    map_map: Case {
         id: LawId::MapMap,
         input: MAP_MAP_INPUT,
         entry: "pipeline",
         fused: &["fn(", "twice("],
         expansion: Some(MAP_MAP_EXPANDED),
     },
-    Case {
+    fold_filter: Case {
         id: LawId::FoldFilter,
         input: FOLD_FILTER_INPUT,
         entry: "total",
         fused: &["fn(", "even(", "add("],
         expansion: Some(FOLD_FILTER_EXPANDED),
     },
-    Case {
+    fold_map: Case {
         id: LawId::FoldMap,
         input: FOLD_MAP_INPUT,
         entry: "total",
         fused: &["fn(", "add("],
         expansion: Some(FOLD_MAP_EXPANDED),
     },
-    Case {
+    map_filter: Case {
         id: LawId::MapFilter,
         input: MAP_FILTER_INPUT,
         entry: "evens_after_inc",
         fused: &["fn(", "List.reverse"],
         expansion: Some(MAP_FILTER_EXPANDED),
     },
-    Case {
+    filter_map: Case {
         id: LawId::FilterMap,
         input: FILTER_MAP_INPUT,
         entry: "evens_plus_one",
         fused: &["fn(", "List.reverse", "even("],
         expansion: Some(FILTER_MAP_EXPANDED),
     },
-    Case {
+    array_map_map: Case {
         id: LawId::ArrayMapMap,
         input: ARRAY_MAP_MAP_INPUT,
         entry: "pipeline",
         fused: &["fn(", "twice("],
         expansion: Some(ARRAY_MAP_MAP_EXPANDED),
     },
-    Case {
+    array_fold_map: Case {
         id: LawId::ArrayFoldMap,
         input: ARRAY_FOLD_MAP_INPUT,
         entry: "total",
         fused: &["fn(", "add("],
         expansion: Some(ARRAY_FOLD_MAP_EXPANDED),
     },
-    Case {
+    array_filter: Case {
         id: LawId::ArrayFilter,
         input: ARRAY_FILTER_INPUT,
         entry: "kept",
@@ -393,42 +407,42 @@ const CASES: [Case; 17] = [
         ],
         expansion: None,
     },
-    Case {
+    array_fold: Case {
         id: LawId::ArrayFold,
         input: ARRAY_FOLD_INPUT,
         entry: "total",
         fused: &["loop(", "@$Array.load_unchecked"],
         expansion: None,
     },
-    Case {
+    array_map: Case {
         id: LawId::ArrayMap,
         input: ARRAY_MAP_INPUT,
         entry: "mapped",
         fused: &["@$Array.map_range", "@$Array.load_unchecked"],
         expansion: None,
     },
-    Case {
+    range_fold: Case {
         id: LawId::RangeFold,
         input: RANGE_FOLD_INPUT,
         entry: "sum_squares",
         fused: &["loop("],
         expansion: Some(RANGE_FOLD_EXPANDED),
     },
-    Case {
+    range_map_array: Case {
         id: LawId::RangeMapArray,
         input: RANGE_MAP_ARRAY_INPUT,
         entry: "squares",
         fused: &["@$Array.map_range"],
         expansion: Some(RANGE_MAP_ARRAY_EXPANDED),
     },
-    Case {
+    range_map: Case {
         id: LawId::RangeMap,
         input: RANGE_MAP_INPUT,
         entry: "doubled",
         fused: &["loop(", "List.reverse"],
         expansion: Some(RANGE_MAP_EXPANDED),
     },
-];
+}
 
 /// The nodes one `array_get_match` site may add: the `let`s of `a` and `i`, the bounds test and
 /// the load. The checked form's cost is in the library call, so the fused form spells the test
@@ -594,16 +608,15 @@ fn body_nodes(m: &Module, name: &str) -> usize {
     total
 }
 
-/// Runs `laws` on the module of `source`, returning the IR, the sites rewritten and the counters.
-fn apply(source: &str, laws: Laws) -> (Module, u32, Stats) {
-    let (mut module, core_fns) = fixture(source);
+/// Runs the law and checks that the resulting IR is well typed.
+fn apply(module: &mut Module, core_fns: &CoreFns, laws: Laws) -> (u32, Stats) {
     let mut stats = Stats::default();
-    let applied = fusion::run(&mut module, &core_fns, laws, &mut stats);
+    let applied = fusion::run(module, core_fns, laws, &mut stats);
     assert!(
-        emela_core::verify(&module).is_ok(),
+        emela_core::verify(module).is_ok(),
         "the law made ill-typed IR"
     );
-    (module, applied, stats)
+    (applied, stats)
 }
 
 /// The laws whose equation is pinned in another test file. The right-hand side of the string law is
@@ -613,11 +626,9 @@ fn apply(source: &str, laws: Laws) -> (Module, u32, Stats) {
 /// `array_compose`, which [`fusion::run`] does not call.
 const PINNED_ELSEWHERE: [LawId; 2] = [LawId::StringConcat, LawId::ArrayCompose];
 
-/// Every implemented law has a case here or in the file named for it, and that case makes its
-/// registered body fire: the registry has no entry that no test exercises, and no case names a law
-/// the registry does not implement.
+/// Every implemented law has a case here or in the file named for it.
 #[test]
-fn every_implemented_law_has_a_case_that_uses_its_body() {
+fn cases_cover_exactly_the_implemented_laws() {
     let cases: HashSet<LawId> = CASES.iter().map(|case| case.id).collect();
     assert_eq!(cases.len(), CASES.len(), "a law has two cases");
     for law in fusion::laws() {
@@ -628,133 +639,85 @@ fn every_implemented_law_has_a_case_that_uses_its_body() {
             law.rule_id()
         );
     }
-
-    for case in &CASES {
-        let (module, applied, stats) = apply(case.input, only(case.id));
-        assert!(applied > 0, "{} did not fire", case.id.rule_id());
-        assert_eq!(counter(stats, case.id), applied, "{}", case.id.rule_id());
-        assert_eq!(stats.deopt, 0, "{}", case.id.rule_id());
-        let entry = function_dump(&module, case.entry);
-        for token in case.fused {
-            assert!(
-                entry.contains(token),
-                "{} did not build `{token}` in `{}`: {entry}",
-                case.id.rule_id(),
-                case.entry
-            );
-        }
-    }
 }
 
-/// The left-hand side of each equation becomes the law's internal form, and only that law's
-/// counter counts it.
-#[test]
-fn a_law_rewrites_its_equation_into_its_fused_shape() {
-    for case in &CASES {
-        let before = {
-            let (module, _) = fixture(case.input);
-            function_dump(&module, case.entry)
-        };
-        for token in case.fused {
-            assert!(
-                !before.contains(token),
-                "{}: the input already has `{token}`",
-                case.id.rule_id()
-            );
-        }
-
-        let (module, applied, stats) = apply(case.input, only(case.id));
-        assert_eq!(applied, 1, "{}: {stats:?}", case.id.rule_id());
-        assert_eq!(counter(stats, case.id), 1, "{}", case.id.rule_id());
-        assert_eq!(stats.passes, 0, "{}", case.id.rule_id());
-        let entry = function_dump(&module, case.entry);
-        for token in case.fused {
-            assert!(
-                entry.contains(token),
-                "{} did not build `{token}` in `{}`: {entry}",
-                case.id.rule_id(),
-                case.entry
-            );
-        }
-    }
-}
-
-/// The right-hand side written by hand is the same program without the law's shape: the law has
-/// nothing to rewrite there, and the two forms are what the `opt_diff` mutation pair runs.
-#[test]
-fn a_law_leaves_its_hand_written_expansion_alone() {
-    for case in &CASES {
-        let Some(expansion) = case.expansion else {
-            continue;
-        };
-        let (module, applied, stats) = apply(expansion, only(case.id));
-        assert_eq!(
-            applied,
-            0,
-            "{} rewrote its hand-written expansion: {stats:?}",
-            case.id.rule_id()
-        );
-        assert_eq!(counter(stats, case.id), 0, "{}", case.id.rule_id());
-        let entry = function_dump(&module, case.entry);
-        for token in case.fused {
-            assert!(
-                !entry.contains(token),
-                "{}: the expansion already had `{token}` before the law",
-                case.id.rule_id()
-            );
-        }
-    }
-}
-
-/// A second run of the same law changes nothing and adds no counter: the fused form is a fixed
-/// point of the law that made it.
-#[test]
-fn a_second_run_of_a_law_changes_nothing() {
-    for case in &CASES {
-        let (mut module, core_fns) = fixture(case.input);
-        let mut first_stats = Stats::default();
-        let first = fusion::run(&mut module, &core_fns, only(case.id), &mut first_stats);
-        assert!(first > 0, "{} did not fire", case.id.rule_id());
-        let once = dump(&module);
-
-        let mut second_stats = Stats::default();
-        let second = fusion::run(&mut module, &core_fns, only(case.id), &mut second_stats);
-        assert_eq!(second, 0, "{} fired again", case.id.rule_id());
+/// Check the input and the first rewrite before running the law a second time.
+fn check_law(case: &Case) {
+    let (mut module, core_fns) = fixture(case.input);
+    let before = function_dump(&module, case.entry);
+    for token in case.fused {
         assert!(
-            second_stats.is_empty(),
-            "{}: {second_stats:?}",
-            case.id.rule_id()
-        );
-        assert_eq!(second_stats.passes, 0, "{}", case.id.rule_id());
-        assert_eq!(
-            dump(&module),
-            once,
-            "{} changed the IR on a second run",
+            !before.contains(token),
+            "{}: the input already has `{token}`",
             case.id.rule_id()
         );
     }
+
+    let (applied, stats) = apply(&mut module, &core_fns, only(case.id));
+    assert_eq!(stats.deopt, 0, "{}", case.id.rule_id());
+    assert_eq!(applied, 1, "{}: {stats:?}", case.id.rule_id());
+    assert_eq!(counter(stats, case.id), 1, "{}", case.id.rule_id());
+    assert_eq!(stats.passes, 0, "{}", case.id.rule_id());
+    let entry = function_dump(&module, case.entry);
+    for token in case.fused {
+        assert!(
+            entry.contains(token),
+            "{} did not build `{token}` in `{}`: {entry}",
+            case.id.rule_id(),
+            case.entry
+        );
+    }
+
+    if let Some(expansion) = case.expansion {
+        check_expansion(case, &module, expansion);
+    }
+
+    let once = dump(&module);
+
+    let mut second_stats = Stats::default();
+    let second = fusion::run(&mut module, &core_fns, only(case.id), &mut second_stats);
+    assert_eq!(second, 0, "{} fired again", case.id.rule_id());
+    assert!(
+        second_stats.is_empty(),
+        "{}: {second_stats:?}",
+        case.id.rule_id()
+    );
+    assert_eq!(second_stats.passes, 0, "{}", case.id.rule_id());
+    assert_eq!(
+        dump(&module),
+        once,
+        "{} changed the IR on a second run",
+        case.id.rule_id()
+    );
 }
 
-/// The fused form is not larger than the hand-written right-hand side: the loop, the bounds test
-/// and the array builtin the law writes cost what writing them by hand costs, or less.
-#[test]
-fn the_fused_form_is_within_its_code_size_budget() {
-    for case in &CASES {
-        let Some(expansion) = case.expansion else {
-            continue;
-        };
-        let (fused, applied, _) = apply(case.input, only(case.id));
-        assert!(applied > 0, "{} did not fire", case.id.rule_id());
-        let (expanded, _, _) = apply(expansion, only(case.id));
-
-        let fused_nodes = body_nodes(&fused, case.entry);
-        let expanded_nodes = body_nodes(&expanded, case.entry);
+/// The law leaves its hand-written expansion alone, and the fused form is no larger.
+fn check_expansion(case: &Case, fused: &Module, expansion: &str) {
+    let (mut module, core_fns) = fixture(expansion);
+    let (applied, stats) = apply(&mut module, &core_fns, only(case.id));
+    assert_eq!(
+        applied,
+        0,
+        "{} rewrote its hand-written expansion: {stats:?}",
+        case.id.rule_id()
+    );
+    assert_eq!(counter(stats, case.id), 0, "{}", case.id.rule_id());
+    let entry = function_dump(&module, case.entry);
+    for token in case.fused {
         assert!(
-            fused_nodes <= expanded_nodes,
-            "{}: the fused form has {fused_nodes} nodes, the hand-written expansion {expanded_nodes}",
+            !entry.contains(token),
+            "{}: the expansion already had `{token}` before the law",
             case.id.rule_id()
         );
     }
+
+    let fused_nodes = body_nodes(fused, case.entry);
+    let expanded_nodes = body_nodes(&module, case.entry);
+    assert!(
+        fused_nodes <= expanded_nodes,
+        "{}: the fused form has {fused_nodes} nodes, the hand-written expansion {expanded_nodes}",
+        case.id.rule_id()
+    );
 }
 
 /// `array_get_match` has no source form for the unchecked load it builds, so its budget is the
@@ -762,22 +725,22 @@ fn the_fused_form_is_within_its_code_size_budget() {
 /// a second site costs exactly the same as the first.
 #[test]
 fn array_get_match_costs_a_constant_per_site() {
-    let (input, _) = fixture(ARRAY_GET_MATCH_INPUT);
+    let (mut input, core_fns) = fixture(ARRAY_GET_MATCH_INPUT);
     let before_one = body_nodes(&input, "get_or");
-    let (fused, applied, _) = apply(ARRAY_GET_MATCH_INPUT, only(LawId::ArrayGetMatch));
+    let (applied, _) = apply(&mut input, &core_fns, only(LawId::ArrayGetMatch));
     assert_eq!(applied, 1);
-    let after_one = body_nodes(&fused, "get_or");
+    let after_one = body_nodes(&input, "get_or");
     let per_site = after_one - before_one;
     assert!(
         per_site <= ARRAY_GET_MATCH_NODES_PER_SITE,
         "one site added {per_site} nodes, over the {ARRAY_GET_MATCH_NODES_PER_SITE}-node budget"
     );
 
-    let (input, _) = fixture(ARRAY_GET_MATCH_TWO_SITES);
+    let (mut input, core_fns) = fixture(ARRAY_GET_MATCH_TWO_SITES);
     let before_two = body_nodes(&input, "get_or");
-    let (fused, applied, _) = apply(ARRAY_GET_MATCH_TWO_SITES, only(LawId::ArrayGetMatch));
+    let (applied, _) = apply(&mut input, &core_fns, only(LawId::ArrayGetMatch));
     assert_eq!(applied, 2);
-    let after_two = body_nodes(&fused, "get_or");
+    let after_two = body_nodes(&input, "get_or");
     assert_eq!(
         after_two - before_two,
         2 * per_site,
