@@ -1,0 +1,37 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\n\nfn main() {\n  xs = Seq.from_list([1, 2])\n  _ = Seq.filter(xs, keep: |x| x > 1)\n  _ = Seq.scan(xs, init: 0, f: |s, x| s + x)\n  _ = Seq.find(xs, matches: |x| x > 1)\n  _ = Seq.fold(xs, init: 0, f: |s, x| s + x)\n}\n\"#)"
+---
+error[E3103]: no parameter named `keep` in `filter`
+   ╭─[ src/main.emel:5:22 ]
+   │
+ 5 │   _ = Seq.filter(xs, keep: |x| x > 1)
+   │                      ──┬─  
+   │                        ╰─── 
+───╯
+
+error[E3103]: no parameter named `init` in `scan`
+   ╭─[ src/main.emel:6:20 ]
+   │
+ 6 │   _ = Seq.scan(xs, init: 0, f: |s, x| s + x)
+   │                    ──┬─  
+   │                      ╰─── 
+───╯
+
+error[E3103]: no parameter named `matches` in `find`
+   ╭─[ src/main.emel:7:20 ]
+   │
+ 7 │   _ = Seq.find(xs, matches: |x| x > 1)
+   │                    ───┬───  
+   │                       ╰───── 
+───╯
+
+error[E3103]: no parameter named `init` in `fold`
+   ╭─[ src/main.emel:8:20 ]
+   │
+ 8 │   _ = Seq.fold(xs, init: 0, f: |s, x| s + x)
+   │                    ──┬─  
+   │                      ╰─── 
+───╯
+
+4 errors

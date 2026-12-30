@@ -335,8 +335,8 @@ fn main() {}
 }
 
 /// `[lib.http-service]`: `@entry(Http.serve)` takes an fn from `Request` to `Response` whose E is
-/// anything and whose R has only Async and Spawn, whose tasks may fail with anything and use only
-/// Async (E5105 otherwise). The native target does not support
+/// anything and whose R has only Async, ProcessHost and Spawn, whose tasks may fail with anything and
+/// use only Async and ProcessHost (E5105 otherwise). The native target does not support
 /// HTTP services (E5203); an entry adapter of the program's own named `serve` in a module `Http`
 /// is not one. check (no target) reports nothing.
 #[test]
@@ -391,6 +391,28 @@ pub fn app(request: Request) -> Response uses { Spawn[Teapot, { Async }] } {
 "#,
         ),
         (
+            "process/main.emel",
+            r#"import Std.Env.{Env, SystemEnv}
+import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Task.{Spawn}
+
+@entry(Http.serve)
+pub fn app(req: Request) -> Response uses { Spawn[{}, { Async, ProcessHost }] } {
+  bg <- Spawn
+  bg.start(|| {
+    with SystemEnv {
+      env <- Env
+      _ = dbg(env.get("HOME") == None)
+      ()
+    }
+  })
+  Response.new(200, "ok")
+}
+"#,
+        ),
+        (
             "wide/main.emel",
             r#"import Std.Http
 import Std.Http.Request.{Request}
@@ -431,6 +453,7 @@ pub fn serve(app: fn(Int) -> Int fails {} uses {}, x: Int) -> Int { app(x) }
         "home/main.emel",
         "other/main.emel",
         "spawns/main.emel",
+        "process/main.emel",
         "wide/main.emel",
         "own/main.emel",
     ] {

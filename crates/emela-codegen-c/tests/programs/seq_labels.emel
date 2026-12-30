@@ -1,0 +1,23 @@
+# The labels of the functions of `Std.Seq`: `f` for the function and `from` for the initial value
+# (`[api.std.seq]`). `find` closes its sequence at the element it gives.
+import Std.Generator.{Yield}
+import Std.Seq
+
+fn numbers(out: use Yield[Int, ()]) -> () uses { Io } {
+  loop go(i: 1) {
+    _ = dbg("yields #{i}")
+    out.yield(i)
+    if i < 4 { go(i + 1) }
+  }
+}
+
+fn main() {
+  xs = Seq.from_list([1, 2, 3, 4])
+  _ = dbg(Seq.to_list(Seq.map(xs, f: |x| x * 10)))
+  _ = dbg(Seq.to_list(Seq.filter(xs, f: |x| x % 2 == 0)))
+  _ = dbg(Seq.to_list(Seq.scan(xs, from: 100, f: |sum, x| sum + x)))
+  _ = dbg(Seq.fold(xs, from: "", f: |text, x| "#{text}#{x}"))
+  _ = dbg(Seq.find(xs, f: |x| x > 9))
+  _ = dbg(Seq.find(numbers, f: |x| x > 1))
+  ()
+}

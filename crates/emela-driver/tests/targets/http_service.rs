@@ -1209,3 +1209,84 @@ console.log(res.status, body, !readFileSync("served.log", "utf8").includes("afte
     assert_eq!(text(&out.stdout), "200 ok /a true\n");
     assert_eq!(lines, "error: Broken\nafter /a\n");
 }
+
+const PROCESS_TASK: &str = r##"import Std.Env.{Env}
+import Std.Http
+import Std.Http.Request.{Request}
+import Std.Http.Response.{Response}
+import Std.Process.{Process, Stdout}
+import Std.Task.{Spawn}
+
+@entry(Http.serve)
+pub fn app(request: Request) -> Response uses { Spawn[{}, { Async, ProcessHost }] } {
+  spawn <- Spawn
+  spawn.start(|| {
+    with Process() {
+      env <- Env
+      stdout <- Stdout
+      name = env.get("EMELA_TASK_NAME").or("nothing")
+      stdout.print_line("task read #{name}")
+    }
+  })
+  Response.new(200, "ok")
+}
+"##;
+
+/// A task started with Spawn may have ProcessHost in its R, so it opens the handlers of the process
+/// itself (`[lib.http-service]`): on JS with `serve.mjs`, and on WASM with `wasmtime serve`.
+#[test]
+fn a_spawned_task_uses_the_process() {
+    let js = build_service("process-task-js", PROCESS_TASK);
+    let mut node = Command::new("node");
+    node.args(["serve.mjs", "--addr", "127.0.0.1:0"])
+        .env("EMELA_TASK_NAME", "the environment")
+        .current_dir(&js);
+    let on_js = process_task_lines(Served::start(node, js.join("served.log")));
+    let _ = std::fs::remove_dir_all(&js);
+    assert_eq!(on_js, "200 ok\ntask read the environment\n");
+
+    if !have_wasmtime() {
+        return;
+    }
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", PROCESS_TASK)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let wasm = out_dir("process-task-wasm");
+    let (analysis, entry) = build(
+        &fs,
+        &input,
+        &mut Lower::default().with_target(Target::Wasm),
+        &mut CoreWasm::default(),
+        &wasm,
+    );
+    assert_eq!(analysis.diagnostics, []);
+    let mut wasmtime = Command::new(wasmtime_program());
+    wasmtime
+        .args(["serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0"])
+        .args(["--env", "EMELA_TASK_NAME=the environment"])
+        .arg(entry.unwrap());
+    let on_wasm = process_task_lines(Served::start(wasmtime, wasm.join("served.log")));
+    let _ = std::fs::remove_dir_all(&wasm);
+    assert_eq!(on_wasm, on_js);
+}
+
+/// Sends one request to the server, and waits for the line of its task: the response, then the
+/// lines the program wrote.
+fn process_task_lines(served: Served) -> String {
+    let script = format!(
+        "const res = await fetch({:?});\nconsole.log(res.status, await res.text());\n",
+        served.base
+    );
+    let out = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .expect("cannot start node");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let started = std::time::Instant::now();
+    while served.program_lines().is_empty() && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    format!("{}{}", text(&out.stdout), served.program_lines())
+}
