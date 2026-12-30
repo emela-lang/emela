@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+--- stderr
+0
+30
+10
+0
+"cleanup: 1"
+"defect: division by zero state=1"
+"cleanup: 1"
+"defect: negative shift amount: -1 state=1"
+"rejoin=101 state=101"
+7

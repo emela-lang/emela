@@ -112,6 +112,12 @@ impl<'m> Builder<'m> {
             // The builtins that return `Option[A]`: the runtime builds the `Some` from the
             // descriptor and gives back the static `None`.
             IntParse => self.option_call(cx, ins, dst, args, "int_parse"),
+            IntParseI64 => {
+                self.operand(cx, ins, &args[0]);
+                let f = self.rt("int_parse_i64");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::I64);
+            }
             IntCheckedAdd => self.option_call(cx, ins, dst, args, "int_checked_add"),
             StringFromCodePoint => self.option_call(cx, ins, dst, args, "from_code_point"),
             // A Bytes is a string object whose bytes need not be UTF-8 (`runtime/text/bytes.rs`).
@@ -138,6 +144,13 @@ impl<'m> Builder<'m> {
                 ins.else_();
                 self.operand(cx, ins, &args[2]);
                 ins.end();
+                self.assign(cx, ins, dst, Repr::I32);
+            }
+            BytesLoadUnchecked => {
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                ins.i32_add();
+                ins.i32_load8_u(mem(HDR + 4, 1));
                 self.assign(cx, ins, dst, Repr::I32);
             }
             BytesToList | BytesSlice | BytesConcat => {
@@ -551,9 +564,94 @@ impl<'m> Builder<'m> {
                 ins.end();
             }
             // The position is in range and nothing else holds the array (`array_loops` in the low
-            // IR), so this is the store alone; the elements are numbers. The value is the array.
+            // IR), so this is the store alone; handles 1-word numbers, inline value-aggregates,
+            // and boxed reference-free aggregates.
             ArrayStoreUnchecked => {
+                let inline = match &args[0] {
+                    Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty),
+                    Operand::Const(_) => None,
+                };
+                if let Some(layout) = inline {
+                    let slots = layout.slots();
+                    let base = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    ins.i32_const((HDR + 8) as i32);
+                    ins.i32_add();
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const((slots * 8) as i32);
+                    ins.i32_mul();
+                    ins.i32_add();
+                    ins.local_set(base);
+                    if let Operand::Var(v) = &args[2]
+                        && cx.aggregate(*v).is_some()
+                    {
+                        let leaves = match self.leaves(cx.f.vars[*v].ty) {
+                            Some(leaves) => leaves.to_vec(),
+                            None => {
+                                self.internal(format!(
+                                    "an inline store has no layout in {}",
+                                    cx.f.name
+                                ));
+                                return;
+                            }
+                        };
+                        for (k, &r) in leaves.iter().enumerate() {
+                            ins.local_get(base);
+                            ins.local_get(cx.leaf(*v, k as u32));
+                            Self::store_mem(ins, k as u32 * 8, r);
+                        }
+                    } else {
+                        // Boxed value: copy each 8-byte slot into the inline array slot.
+                        let src = cx.scratch(Repr::Ref, 0);
+                        self.operand(cx, ins, &args[2]);
+                        ins.local_set(src);
+                        for k in 0..slots {
+                            ins.local_get(base);
+                            ins.local_get(src);
+                            ins.i64_load(mem(HDR + k as u32 * 8, 8));
+                            ins.i64_store(mem(k as u32 * 8, 8));
+                        }
+                    }
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
                 let repr = Self::operand_repr(cx.f, &args[2]);
+                if repr == Repr::Ref {
+                    let is_agg = matches!(&args[2], Operand::Var(v) if cx.aggregate(*v).is_some());
+                    if !is_agg {
+                        self.operand(cx, ins, &args[2]);
+                        let dup = self.rt("dup");
+                        ins.call(dup);
+                    }
+                    let slot_addr = cx.scratch(Repr::Ref, 0);
+                    let old_ref = cx.scratch(Repr::I32, 0);
+                    self.operand(cx, ins, &args[0]);
+                    self.operand(cx, ins, &args[1]);
+                    ins.i32_const(3);
+                    ins.i32_shl();
+                    ins.i32_add();
+                    ins.local_tee(slot_addr);
+                    ins.i32_load(mem(HDR + 8, 4));
+                    ins.local_set(old_ref);
+                    if let Operand::Var(v) = &args[2]
+                        && is_agg
+                    {
+                        ins.local_get(slot_addr);
+                        self.box_value(cx, ins, *v);
+                        ins.i32_store(mem(HDR + 8, 4));
+                    } else {
+                        ins.local_get(slot_addr);
+                        self.operand(cx, ins, &args[2]);
+                        ins.i32_store(mem(HDR + 8, 4));
+                    }
+                    ins.local_get(old_ref);
+                    let drop = self.rt("drop");
+                    ins.call(drop);
+                    self.operand(cx, ins, &args[0]);
+                    self.assign(cx, ins, dst, Repr::Ref);
+                    return;
+                }
                 self.operand(cx, ins, &args[0]);
                 ins.i32_const((HDR + 8) as i32);
                 ins.i32_add();

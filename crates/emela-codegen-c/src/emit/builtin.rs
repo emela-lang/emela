@@ -35,6 +35,7 @@ impl Emitter<'_> {
             Builtin::BytesToList => named("em_bytes_to_list"),
             Builtin::BytesGet => named("em_bytes_get"),
             Builtin::BytesGetOr => named("em_bytes_get_or"),
+            Builtin::BytesLoadUnchecked => named("em_bytes_load_unchecked"),
             Builtin::BytesSlice => named("em_bytes_slice"),
             Builtin::BytesConcat => named("em_bytes_concat"),
             Builtin::BytesEncodeUtf8 | Builtin::BytesDecodeValidUtf8 => named("em_bytes_same"),
@@ -162,22 +163,50 @@ impl Emitter<'_> {
                 },
             },
             // The position is in range and nothing else holds the array (`opt::array_loops`), so
-            // this is the store alone. The elements are numbers. The array itself is the value.
-            Builtin::ArrayStoreUnchecked => {
-                let repr = Self::operand_repr(f, &args[2]);
-                let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
-                let to = match repr {
-                    Repr::F64 => format!("EM_ARRAY_F64({})[{at}]", a[0]),
-                    Repr::I64 => format!("EM_ARRAY_I64({})[{at}]", a[0]),
-                    Repr::I32 => format!("{}->slots[1 + {at}].i", a[0]),
-                    Repr::Ref | Repr::Void => {
-                        self.internal(format!("an unchecked store of a `{repr}` in {}", f.name));
-                        return;
+            // this is the store alone. Handles 1-word numbers, inline value-aggregates, and boxed
+            // ref-free aggregates (when kept boxed by `layout.rs`).
+            Builtin::ArrayStoreUnchecked => match self.elem_of(f, &args[0]) {
+                Some(i) => {
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    cx.w.assign(
+                        &format!("*({c_ty} *)em_array_at_agg({}, {at}, sizeof({c_ty}))", a[0]),
+                        &a[2],
+                    );
+                    a[0].clone()
+                }
+                None => {
+                    let repr = Self::operand_repr(f, &args[2]);
+                    let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                    match repr {
+                        Repr::F64 => {
+                            cx.w.assign(&format!("EM_ARRAY_F64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I64 => {
+                            cx.w.assign(&format!("EM_ARRAY_I64({})[{at}]", a[0]), &a[2]);
+                        }
+                        Repr::I32 => {
+                            cx.w.assign(&format!("{}->slots[1 + {at}].i", a[0]), &a[2]);
+                        }
+                        Repr::Ref => {
+                            // Borrowed reference per `heap::rc`: dup incoming, drop overwritten.
+                            cx.w.stmt(&call("em_dup", [&a[2]]));
+                            cx.w.stmt(&format!(
+                                "{{ em_ref em_old = {}->slots[1 + {at}].p; {}->slots[1 + {at}].p = {}; em_drop(em_old); }}",
+                                a[0], a[0], a[2]
+                            ));
+                        }
+                        Repr::Void => {
+                            self.internal(format!(
+                                "an unchecked store of a `{repr}` in {}",
+                                f.name
+                            ));
+                            return;
+                        }
                     }
-                };
-                cx.w.assign(&to, &a[2]);
-                a[0].clone()
-            }
+                    a[0].clone()
+                }
+            },
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
             Builtin::ArraySet => match self.elem_storage_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,
@@ -327,6 +356,7 @@ impl Emitter<'_> {
             Builtin::ArraySlice => named("em_array_slice"),
             Builtin::IntToString => named("em_int_to_string"),
             Builtin::IntParse => named("em_int_parse"),
+            Builtin::IntParseI64 => named("em_int_parse_i64"),
             Builtin::IntCheckedAdd => named("em_int_checked_add"),
             Builtin::IntCheckedSub => named("em_int_checked_sub"),
             // An unsigned value is its bits (`emela_lir::repr_of`), so the bitwise operations are
