@@ -1129,6 +1129,40 @@ fn two_owned_arrays_in_one_loop_update_independently() {
 }
 
 #[test]
+fn exit_path_set_of_another_owned_array_still_copies() {
+    // On the exit path, `o2 = set(other, 0, set(a, 0, 99)[0])` binds a holder of `other`,
+    // so `set(a, 0, 99)` inside its value must still copy and leave the returned `a` intact.
+    let (js, stdout) = run_array_loop("two_owned_arrays_exit_copy", |m, l, go| {
+        let o2 = m.local("o2", Type::Array(TypeId::INT));
+        let tmp = m.local("tmp", Type::Array(TypeId::INT));
+        let exit = let_(
+            o2,
+            array_set(
+                var(l.other),
+                int(0),
+                let_(
+                    tmp,
+                    array_set(var(l.a), int(0), int(99)),
+                    array_at(tmp, int(0)),
+                ),
+            ),
+            Expr::Tuple(vec![var(l.a), var(o2)]),
+        );
+        let step = let_(
+            l.b,
+            array_set(var(l.a), int(0), int(1)),
+            let_(
+                l.c,
+                array_set(var(l.other), int(0), int(2)),
+                go(var(l.b), var(l.c)),
+            ),
+        );
+        if_(int_op(BinOp::Eq, var(l.i), int(1)), exit, step)
+    });
+    assert_eq!(stdout, "1,6,7,8,99,6,7,8,5,6,7,8\n", "{js}");
+}
+
+#[test]
 fn inline_runtime_runs_standalone() {
     // Even in the same scope as the runtime, user function names do not clash.
     let mut m = Module::new();

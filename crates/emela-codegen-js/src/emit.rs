@@ -38,16 +38,25 @@ enum Dest {
     Assign(String),
 }
 
+/// Which owned arrays of the innermost loop may be written in place right now.
+enum InPlace {
+    None,
+    /// Any owned array: used while emitting `Recur` arguments (each non-target argument is
+    /// read-only for its array).
+    All,
+    /// Only the owned array with this copy flag: used while emitting the value of a `let` that
+    /// binds one of its holders, so an exit-path `Array.set` of another owned array still copies.
+    Flag(String),
+}
+
 struct LoopCtx {
     label: String,
     cells: Vec<String>,
     /// The locals that hold an array the loop owns once it has copied it (see [`linear_arrays`]),
     /// with the JS flag that says whether it has.
     owned: HashMap<Local, String>,
-    /// Whether the arguments of a `Recur` of the loop, or the value of a `let` that binds one of
-    /// `owned`, are being emitted. Only an `Array.set` among them may write in place; an exit
-    /// expression outside those `let` values still copies because it may also read the array.
-    in_place: bool,
+    /// Which owned arrays may be written in place in the expression currently being emitted.
+    in_place: InPlace,
 }
 
 pub(crate) struct Emitter<'m> {
@@ -503,12 +512,15 @@ impl Emitter<'_> {
                 // One of the result of another always writes into it: the inner one has run.
                 let nested = matches!(args.first(), Some(Expr::Builtin { .. }));
                 let owned = match written_array(e) {
-                    Some(v) => self
-                        .loops
-                        .last()
-                        .filter(|l| l.in_place)
-                        .and_then(|l| l.owned.get(&v))
-                        .cloned(),
+                    Some(v) => self.loops.last().and_then(|l| {
+                        let flag = l.owned.get(&v)?;
+                        let allowed = match &l.in_place {
+                            InPlace::None => false,
+                            InPlace::All => true,
+                            InPlace::Flag(f) => f == flag,
+                        };
+                        allowed.then(|| flag.clone())
+                    }),
                     None => None,
                 };
                 if nested && owned.is_some() {
@@ -1038,7 +1050,7 @@ impl Emitter<'_> {
                     label: label.clone(),
                     cells,
                     owned,
-                    in_place: false,
+                    in_place: InPlace::None,
                 });
                 self.stmt(body, dest);
                 self.loops.pop();
@@ -1050,7 +1062,7 @@ impl Emitter<'_> {
             }
             Expr::Recur(args) => {
                 let es: Vec<&Expr> = args.iter().collect();
-                let vs = self.in_place(|e| e.values_in_order(&es));
+                let vs = self.in_place(InPlace::All, |e| e.values_in_order(&es));
                 let ctx = self.loops.last().expect("invalid IR: Recur outside a Loop");
                 assert_eq!(
                     ctx.cells.len(),
@@ -1076,27 +1088,23 @@ impl Emitter<'_> {
         }
     }
 
-    /// Runs `emit` with [`LoopCtx::in_place`] of the innermost loop set.
-    fn in_place<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+    /// Runs `emit` with [`LoopCtx::in_place`] of the innermost loop set to `mode`.
+    fn in_place<T>(&mut self, mode: InPlace, emit: impl FnOnce(&mut Self) -> T) -> T {
         let set = |e: &mut Self, to| {
             let ctx = e.loops.last_mut().expect("invalid IR: outside a Loop");
             std::mem::replace(&mut ctx.in_place, to)
         };
-        let outer = set(self, true);
+        let outer = set(self, mode);
         let emitted = emit(self);
         set(self, outer);
         emitted
     }
 
     fn let_(&mut self, var: Local, value: &Expr) {
-        let owned = self
-            .loops
-            .last()
-            .is_some_and(|l| l.owned.contains_key(&var));
-        let v = if owned {
-            self.in_place(|e| e.value(value))
-        } else {
-            self.value(value)
+        let flag = self.loops.last().and_then(|l| l.owned.get(&var)).cloned();
+        let v = match flag {
+            Some(flag) => self.in_place(InPlace::Flag(flag), |e| e.value(value)),
+            None => self.value(value),
         };
         let name = self.local(var);
         self.line(&format!("const {name} = {v};"));
