@@ -1,0 +1,16 @@
+[package]
+name = "zed_emela"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+# Zed builds the extension by itself, for WebAssembly. It is not a crate of the compiler's workspace.
+[workspace]
