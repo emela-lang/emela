@@ -216,14 +216,14 @@ pub fn description(shape: Shape, text: String) -> Shape {
 }
 
 ## A regular expression that a string matches. Only described.
-pub fn pattern(shape: Shape, regex: String) -> Shape {
-  annotate(shape, "pattern", Text(regex))
+pub fn pattern(shape: Shape, text: String) -> Shape {
+  annotate(shape, "pattern", Text(text))
 }
 
 ## The name of a known form of string (`"date-time"`, `"email"`, `"uuid"`). Only described, as for
 ## `pattern`.
-pub fn format(shape: Shape, name: String) -> Shape {
-  annotate(shape, "format", Text(name))
+pub fn format(shape: Shape, text: String) -> Shape {
+  annotate(shape, "format", Text(text))
 }
 
 ## The least number allowed. Only described, as are the notes below: nothing in this module checks
