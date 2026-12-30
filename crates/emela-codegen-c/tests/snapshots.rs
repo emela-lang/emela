@@ -284,3 +284,22 @@ static void e0_main_sm(void) {
 }"#;
     assert_eq!(normalize_ids(input), expected);
 }
+
+/// A left shift by 31 still fits the fast path for an Int. The shift
+/// itself uses the unsigned type, and a variable amount still needs checks.
+#[test]
+fn constant_and_variable_shift_amounts() {
+    let src = r#"@export(c, "shifts")
+fn shifts(n: Int, amount: Int) -> Int {
+  Int.shift_left(n, 31) + Int.shift_left(n, amount)
+}
+fn main() {}
+"#;
+    let c = to_c_built(src).unwrap_or_else(|e| panic!("{e:#?}")).main;
+    assert!(
+        c.lines()
+            .any(|line| line.contains("(uint32_t)") && line.contains(" << 31")),
+        "{c}"
+    );
+    assert!(c.contains("em_ishl("), "{c}");
+}
