@@ -522,3 +522,36 @@ fn missing_in_a_public_signature() {
     let expected = "warning[W3203]: error `Option.Missing` is in the public signature of `First`";
     assert!(found.iter().any(|d| d.ends_with(expected)), "{found:#?}");
 }
+
+/// E4016: a release cannot yield through a capability that it captures, by itself or through a
+/// function that it calls.
+#[test]
+fn release_that_yields() {
+    let declarations = "import Std.Generator.{Yield}
+effect Reader { fn read() -> Int }
+fn helper(out: use Yield[Int, ()]) { out.yield(2) }
+";
+    let src = "dyn handler HAx(out: use Yield[Int, ()]) -> Reader {
+  provide {
+    fn read() { 1 }
+    release { out.yield(1) }
+  }
+}
+dyn handler HBx(out: use Yield[Int, ()]) -> Reader {
+  provide {
+    fn read() { 1 }
+    release { helper(out) }
+  }
+}
+";
+    let help = "= help: yield the value at the end of the code inside the `with` instead";
+    assert_eq!(
+        diagnostics("[experimental]\ndyn-handler = true\n", declarations, src),
+        [
+            "4:15 error[E4016]: a release cannot `yield`, but `release` of handler `HAx` may",
+            help,
+            "10:15 error[E4016]: a release cannot `yield`, but `release` of handler `HBx` may",
+            help,
+        ]
+    );
+}
