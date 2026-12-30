@@ -72,7 +72,7 @@ suspend fn fetch_text(url: String) -> String
 type Connection
 ```
 
-An `@external type` with no fields is an opaque type that represents a host object. The annotation takes no arguments. Emela can only pass its values around.
+An `@external type` is an opaque type that represents a host object. It has no fields (`[kw.annotation]`), and the annotation takes no arguments. Emela can only pass its values around.
 
 - Writing an argument list on the annotation of an `@external type` is E1301, even an empty `()`. Two `@external` without arguments on the same type give no diagnostic.
 - On the native target, a value of an `@external type` is a host pointer (`void *`). Emela neither frees nor inspects this value. Resources are freed from the release of a handler, by calling an external function that frees them (14.6).
