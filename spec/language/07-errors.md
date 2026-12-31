@@ -48,7 +48,7 @@ fn or_fail[A, E](opt: Option[A], err: E) -> A fails E {
 user = users.find(id) |> Option.or_fail(NotFound(id:)) # E = NotFound
 ```
 
-- Experimental (`option-error-operators`). Writing a type parameter as the second type argument of `Result` (`Result[A, E]`) also infers that type parameter as a single error type, even when it does not appear in a `fails` clause (`[api.result]`).
+- Writing a type parameter as the second type argument of `Result` (`Result[A, E]`) also infers that type parameter as a single error type, even when it does not appear in a `fails` clause (`[api.result]`).
 
 ## 7.3 escape `[error.escape]`
 
@@ -115,11 +115,11 @@ fn retry[A, E](f: fn() -> A fails Timeout | E) -> A fails Timeout | E {
 ```
 
 - At the call site the set is determined, so escape in everyday code is always exact. The difference appears only inside generic functions that take functions.
-- Experimental (`option-error-operators`). Postfix `?` has two forms, each a shorthand for an `escape` around `expr` that catches one error `T` of the error set `E` of `expr`. Only `T` is caught and removed from `E`; all other tags propagate, defects and interruptions are not caught, and nothing is removed from opaque set variables.
+- Postfix `?` has two forms, each a shorthand for an `escape` around `expr` that catches one error `T` of the error set `E` of `expr`. Only `T` is caught and removed from `E`; all other tags propagate, defects and interruptions are not caught, and nothing is removed from opaque set variables.
   - `expr?T?`, where `T` is the name of an error type written as in a fails clause (`?ParseError?`, `?Json.SyntaxError?`; a name of another kind, including a type parameter, is E2106), wraps normal completion in `Ok(v)` and the raised `T` in `Err(e)`. Only the name is written, with no fields, pattern or guard. Any error type can be named: naming it at the use site opts it in, and `Result` keeps every field of the error. When `E` contains no opaque set variable and does not contain `T`, W3201 is reported, as for an escape arm.
   - `expr?` catches `Option.Missing`, the error of the module `Option` that postfix `!` raises on `None` (`[api.option]`), when it is a concrete tag in `E` (otherwise E3205). It wraps normal completion in `Some(v)` and `Option.Missing` in `None`. Only this error, which has no fields, becomes `None`, so `?` never discards the fields of an error.
-- Experimental (`option-error-operators`). Postfix `!` on a value of type `Option[A]` or `Result[A, E]` is a shorthand for `match` followed by `fail`: `Some(v)` / `Ok(v)` produces `v`, `None` fails with `Option.Missing`, and `Err(e)` fails with `e`. On `Never`, postfix `!` evaluates to `Never` without adding an error (`[type.rules]`).
-- Experimental (`option-error-operators`). Postfix `!` is the divert operator, and postfix `?` the rejoin operator, named by where the absence of a value (`None` or `Err(e)`) ends. `!` diverts the absence out of normal completion into `fails`, as `Option.Missing` or `e`, and `?` rejoins an error to normal completion, as `None` or `Err(e)`. Neither changes what it moves: `Option.Missing` has no fields, just as `None` carries nothing, and `Err(e)` and the raised `e` carry the same `e`.
+- Postfix `!` on a value of type `Option[A]` or `Result[A, E]` is a shorthand for `match` followed by `fail`: `Some(v)` / `Ok(v)` produces `v`, `None` fails with `Option.Missing`, and `Err(e)` fails with `e`. On `Never`, postfix `!` evaluates to `Never` without adding an error (`[type.rules]`).
+- Postfix `!` is the divert operator, and postfix `?` the rejoin operator, named by where the absence of a value (`None` or `Err(e)`) ends. `!` diverts the absence out of normal completion into `fails`, as `Option.Missing` or `e`, and `?` rejoins an error to normal completion, as `None` or `Err(e)`. Neither changes what it moves: `Option.Missing` has no fields, just as `None` carries nothing, and `Err(e)` and the raised `e` carry the same `e`.
 
 ## 7.4 Rules for the fails annotation `[error.fails]`
 
@@ -153,7 +153,7 @@ The hidden set variable of a function that a parameter function receives (the in
 
 An error not included in the E of the declaration is E3201. The diagnostic points, for each error, at the first expression that raised it. The first expression is found by following, in written order, the subexpressions whose E contains that error, down to an expression that cannot be followed further (a `fail` or a call). Multiple errors raised from the same expression are reported as one.
 
-- Experimental (`option-error-operators`). Every postfix `!` on an `Option` raises the same `Option.Missing`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has it as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), the `fails` of a function of a `pub` trait (`[trait.effects]`), the `fails` of an operation or a handler member of a `pub` effect (`[effect.decl]`), and the E of a top-level `pub dyn handler` (its `fails` clause, or the E inferred when omitted, `[effect.dyn-handler]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
+- Every postfix `!` on an `Option` raises the same `Option.Missing`, so postfix `?` cannot tell one that a `!` in its operand raised from one that a called function let through (`[error.escape]`). When the E of a public declaration has it as a concrete tag, W3203 is reported: the E of a `pub fn` (its fails clause, or the E inferred when the clause is omitted, `[module.pub-signature]`), the `fails` of a function of a `pub` trait (`[trait.effects]`), the `fails` of an operation or a handler member of a `pub` effect (`[effect.decl]`), and the E of a top-level `pub dyn handler` (its `fails` clause, or the E inferred when omitted, `[effect.dyn-handler]`). Only the E of the declaration itself is checked, not the fails of the function types in its parameters or return type, and an error set type parameter is not a concrete tag.
 
 ## 7.5 defect `[error.defect]`
 
@@ -182,6 +182,7 @@ The wording of the messages, like the diagnostics in Appendix A, is not part of 
 
 ## 7.6 What Emela does not have `[error.not]`
 
-There is no try / catch or mapError. Unless `option-error-operators` is enabled, there is no Result type or `?` operator, and conversion from an Option to a failure is written with an ordinary function such as `Option.or_fail(opt, NotFound(id:))`.
+There is no try / catch or mapError.
 
-- Experimental (`option-error-operators`). `Result[A, E]` (`[api.result]`) and postfix `?`, `?T?` and `!` are provided for local conversion between values and `fails`. Standard library APIs continue to use `fails` rather than returning `Result` (`[lib.api-rules]`).
+- `Result[A, E]` (`[api.result]`) and postfix `?`, `?T?` and `!` are for local conversion between values and `fails`. Standard library APIs use `fails` rather than returning `Result` (`[lib.api-rules]`).
+- Conversion from an Option to a failure that has its own name is written with an ordinary function, such as `Option.or_fail(opt, NotFound(id:))`.

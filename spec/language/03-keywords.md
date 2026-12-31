@@ -41,7 +41,7 @@ The following words have no syntax, but they cannot be used as identifiers eithe
 ## 3.4 Not keywords `[kw.non-keyword]`
 
 - `True`, `False`, `Some`, and `None` are constructors of enums in the Prelude.
-- Experimental (`option-error-operators`). `Ok` and `Err` are constructors of `Result` in the Prelude (`[api.result]`).
+- `Ok` and `Err` are constructors of `Result` in the Prelude (`[api.result]`).
 - `panic`, `todo`, and `dbg` are functions in the Prelude.
 - `Immediate`, `Pure`, `Async`, `Io`, `Eq`, and similar names are the names of built-in Traits and effects.
 

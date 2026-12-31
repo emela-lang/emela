@@ -22,7 +22,7 @@ This document defines the API of the `.emel` sources bundled with the compiler. 
 | `dbg` | `dbg[A](value: A) -> A uses { Io }` | intrinsic | Writes the debug representation to standard error and returns the value. Does not require Show. For a type that satisfies Show, the same as `inspect`; for a type that does not, the constructed form (values inside that satisfy Show use Show, functions are `<fn>`) |
 | `inspect` | `inspect[A: Show](value: A) -> String` | intrinsic | The debug representation. The result of the Show implementation; a String is enclosed in `"` even at the top level |
 | `ParseError` | `error ParseError(input: String)` | Emela | A malformed input to `Int.parse`, `UInt8.parse`, `UInt.parse`, `UInt64.parse`, `Float.parse`, `Bool.parse`, `Instant.parse` (`[api.std.instant]`), `Duration.parse` (`[api.std.duration]`), `Number.parse` (`[api.std.dynamic.number]`), or `decode_query` (`[api.std.http.request]`). `input` is the whole input |
-| `Result` | Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
+| `Result` | `enum Result[A, E] { Ok(A), Err(E) }` | Emela | A success value or a single error value (`[api.result]`). `E` MUST be a single error type (E3202) |
 
 impl (`[trait.derive]`): ParseError has `derive Show` (its contents are shown when it reaches main or a test; `[dyn.error]`).
 
@@ -87,11 +87,11 @@ impl (`[trait.builtin]`): `impl List[A: Eq]: Eq`, `impl List[A: Ord]: Ord`, `imp
 
 impl (`[trait.builtin]`): `impl Option[A: Eq]: Eq`, `impl Option[A: Ord]: Ord`, `impl Option[A: Show]: Show`. Ord is `None < Some(_)`, and Show is `Some(1)`, `None`.
 
-Experimental (`option-error-operators`). The module also declares `pub error Missing derive Eq, Show`, which postfix `!` raises on `None` and postfix `?` converts into `None` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Option.Missing`.
+The module also declares `pub error Missing derive Eq, Show`, which postfix `!` raises on `None` and postfix `?` converts into `None` (`[error.escape]`). It is not in the Prelude, and is written qualified, as `Option.Missing`.
 
 ### Result (`core/result.emel`) `[api.result]`
 
-Experimental (`option-error-operators`). `enum Result[A, E] { Ok(A), Err(E) }` (`[api.prelude]`), where `E` MUST be a single error type (E3202). Only minimal conversion, extraction, and predicate functions are provided (`map`, `and_then`, and `map_err` are intentionally omitted).
+`enum Result[A, E] { Ok(A), Err(E) }` (`[api.prelude]`), where `E` MUST be a single error type (E3202). Only minimal conversion, extraction, and predicate functions are provided (`map`, `and_then`, and `map_err` are intentionally omitted).
 
 | Function | Signature | Implementation | Description |
 |---|---|---|---|
