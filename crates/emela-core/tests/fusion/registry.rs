@@ -143,9 +143,33 @@ fn core_fns(m: &Module) -> CoreFns {
 
 /// A module as lowering makes it (passes off) and the core functions a law matches.
 fn fixture() -> (Module, CoreFns) {
-    let module = lower_files_with(PROGRAM, false);
+    fixture_of(PROGRAM)
+}
+
+fn fixture_of(program: &[(&str, &str)]) -> (Module, CoreFns) {
+    let module = lower_files_with(program, false);
     let core_fns = core_fns(&module);
     (module, core_fns)
+}
+
+/// How often the default laws apply to the bundled functions that [`PROGRAM`] keeps without
+/// calling them, and the counters of that sweep. Before monomorphisation, a program that shows a
+/// list keeps the Show of every type and what it calls (`Bytes.to_hex`).
+fn applied_to_std() -> (u32, Stats) {
+    let (mut module, core_fns) = fixture_of(&[(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+fn main() {
+  dbg([1])
+}
+",
+    )]);
+    let mut stats = Stats::default();
+    let applied = fusion::run(&mut module, &core_fns, Laws::default(), &mut stats);
+    (applied, stats)
 }
 
 /// The flag of one law only, to show that a law fires without the others.
@@ -452,7 +476,8 @@ fn the_pipeline_runs_the_registry() {
 }
 
 /// The fusion of one sweep through the registry is the sum of the default-on laws: the corpus
-/// gives one application of each, in the registry order, with no deopt at the default budget.
+/// gives one application of each besides [`applied_to_std`], in the registry order, with no deopt
+/// at the default budget.
 #[test]
 fn a_default_run_applies_each_law_once_on_the_corpus() {
     let (mut module, core_fns) = fixture();
@@ -460,9 +485,10 @@ fn a_default_run_applies_each_law_once_on_the_corpus() {
 
     let applied = fusion::run(&mut module, &core_fns, Laws::default(), &mut stats);
 
-    assert_eq!(applied, DEFAULT_ON.len() as u32, "{stats:?}");
+    let (in_std, std_stats) = applied_to_std();
+    assert_eq!(applied, DEFAULT_ON.len() as u32 + in_std, "{stats:?}");
     for id in IMPLEMENTED {
-        let expected = u32::from(DEFAULT_ON.contains(&id));
+        let expected = u32::from(DEFAULT_ON.contains(&id)) + counter(std_stats, id).unwrap_or(0);
         assert_eq!(counter(stats, id), Some(expected), "{}", id.rule_id());
     }
     assert_eq!(stats.deopt, 0, "{stats:?}");
@@ -510,7 +536,7 @@ fn the_budget_stops_the_sweep_and_counts_deopts() {
     let (mut full, full_ids) = fixture();
     let mut full_stats = Stats::default();
     let full_applied = fusion::run(&mut full, &full_ids, Laws::default(), &mut full_stats);
-    assert_eq!(full_applied, DEFAULT_ON.len() as u32);
+    assert_eq!(full_applied, DEFAULT_ON.len() as u32 + applied_to_std().0);
     assert_eq!(full_stats.deopt, 0, "{full_stats:?}");
     assert_ne!(dump(&full), dump(&one));
     assert_ne!(dump(&full), dump(&zero));
