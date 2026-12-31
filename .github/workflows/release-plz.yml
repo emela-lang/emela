@@ -61,6 +61,7 @@ jobs:
         shell: bash
     strategy:
       matrix:
+        # `publish-release` lists the file of each target.
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
@@ -179,15 +180,40 @@ jobs:
         with:
           pattern: emela-*
           merge-multiple: true
+      # Without this, a release with a file missing would still be published.
+      - name: Check that every file is there
+        run: |
+          printf '%s\n' \
+            "emela-$TAG-aarch64-apple-darwin.tar.gz" \
+            "emela-$TAG-x86_64-pc-windows-msvc.zip" \
+            "emela-$TAG-x86_64-unknown-linux-gnu.tar.gz" \
+            "emela-playground-$TAG.tar.gz" | LC_ALL=C sort > "$RUNNER_TEMP/expected"
+          find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/found"
+          if ! diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/found"; then
+            echo "::error::the build jobs did not make exactly the files of the release"
+            exit 1
+          fi
       # install.sh verifies the tarball against this file and refuses a release without it, so it is
       # uploaded before the release is public.
       - name: Compute the checksums
-        run: sha256sum emela-*.tar.gz emela-*.zip | tee SHA256SUMS
-      # Re-running the job replaces the assets instead of failing on those it already uploaded.
-      - name: Upload the assets
-        run: gh release upload "$TAG" ./emela-*.tar.gz ./emela-*.zip SHA256SUMS --clobber
-      - name: Undraft release
-        run: gh release edit "$TAG" --draft=false
+        run: sha256sum emela-* | tee SHA256SUMS
+      # Re-running the job completes a draft, replacing what an earlier run uploaded. It never changes
+      # a public release, whose files people may have fetched and nix/versions.json records: it only
+      # checks that the release holds the same files.
+      - name: Upload the files and publish the release
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [ "$draft" = true ]; then
+            gh release upload "$TAG" emela-* SHA256SUMS --clobber
+          fi
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release"
+          if ! diff -r . "$RUNNER_TEMP/release"; then
+            echo "::error::the files of the release $TAG (draft: $draft) differ from those of this run"
+            exit 1
+          fi
+          if [ "$draft" = true ]; then
+            gh release edit "$TAG" --draft=false
+          fi
 
   notify-discord:
     name: Notify Discord
