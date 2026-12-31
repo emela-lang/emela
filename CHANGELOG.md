@@ -9,6 +9,8 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [0.30.0](https://github.com/emela-lang/emela/compare/v0.29.3...v0.30.0) - 2026-12-31
 
+Code name: **Alice**
+
 ### Added
 
 - [**breaking**] dyn-handler と scoped-with を stable にし，handler の旧形式に警告を出す ([#1789](https://github.com/emela-lang/emela/pull/1789)) (by @Allianaab2m)

@@ -9,7 +9,7 @@ The current release is **0.30.0**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
-### New in 0.30
+### New in 0.30 "Alice"
 
 - **Handlers**: `dyn handler` and `provide` for handlers with parameters, setup and `release`;
   `scoped with`, whose body is the rest of the block; `with X by S`; delegation with `fn name by e`.
