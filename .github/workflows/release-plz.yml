@@ -42,6 +42,9 @@ jobs:
           tag=$(jq -r '.[] | select(.package_name == "emela-cli") | .tag' <<< "$RELEASES")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+  # `build` and `playground` run the code of every dependency (build scripts, proc macros), so they
+  # cannot write to the repository: they pass what they made to `publish-release` as artifacts, and
+  # it runs nothing from the repository or its dependencies.
   build:
     name: Build (${{ matrix.target }})
     needs: release-plz-release
@@ -51,7 +54,7 @@ jobs:
     if: needs.release-plz-release.outputs.tag != ''
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write
+      contents: read
     # Git Bash on Windows, so the same steps run on every runner.
     defaults:
       run:
@@ -104,13 +107,15 @@ jobs:
             tar czf "$name.tar.gz" -C package emela LICENSE LICENSE-UNICODE
           fi
 
-      - name: Upload asset
-        # Each runner has made only one of the tarball and the zip.
-        run: |
-          shopt -s nullglob
-          gh release upload ${{ needs.release-plz-release.outputs.tag }} emela-*.tar.gz emela-*.zip
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emela-${{ matrix.target }}
+          # Each runner has made only one of the tarball and the zip.
+          path: |
+            emela-*.tar.gz
+            emela-*.zip
+          if-no-files-found: error
 
   # The compiler for the browser, which the playground of the docs site fetches for the
   # version it describes: emela-playground-<tag>.tar.gz with emela_playground.js and
@@ -121,7 +126,7 @@ jobs:
     if: needs.release-plz-release.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,14 +149,18 @@ jobs:
         run: scripts/build-playground.sh package
       - name: Compile and run a program with it
         run: node crates/emela-playground/smoke.mjs package
-      - name: Package and upload
+      - name: Package
         env:
           TAG: ${{ needs.release-plz-release.outputs.tag }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp LICENSE package/
           tar czf "emela-playground-$TAG.tar.gz" -C package emela_playground.js emela_playground_bg.wasm LICENSE
-          gh release upload "$TAG" "emela-playground-$TAG.tar.gz"
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emela-playground
+          path: emela-playground-*.tar.gz
+          if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
@@ -165,14 +174,18 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: emela-*
+          merge-multiple: true
       # install.sh verifies the tarball against this file and refuses a release without it, so it is
       # uploaded before the release is public.
-      - name: Upload the checksums
-        run: |
-          gh release download "$TAG" --pattern 'emela-*' --dir assets
-          cd assets
-          sha256sum emela-* | tee SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber
+      - name: Compute the checksums
+        run: sha256sum emela-*.tar.gz emela-*.zip | tee SHA256SUMS
+      # Re-running the job replaces the assets instead of failing on those it already uploaded.
+      - name: Upload the assets
+        run: gh release upload "$TAG" ./emela-*.tar.gz ./emela-*.zip SHA256SUMS --clobber
       - name: Undraft release
         run: gh release edit "$TAG" --draft=false
 
