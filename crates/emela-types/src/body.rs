@@ -484,11 +484,29 @@ struct OpenSite {
     expr: ExprId,
     /// The `with`s inside the init that it is in, outermost first.
     withs: Vec<ExprId>,
-    /// The capabilities that may be its provider.
+    /// The capabilities that may be its provider. Of an opening by name, a set variable that
+    /// [`BodyInfer::resolve_opens`] gives them.
     providers: Row,
+    /// For an opening by the name of an effect or a label.
+    by_name: Option<OpenByName>,
     /// The name of the member, and the first effect it opens.
     name: SmolStr,
     tag: Tag,
+}
+
+/// What an [`OpenSite`] by name (`Files.Open(p)`, `Alt.Open(p)`) needs to find its provider.
+struct OpenByName {
+    /// The effect or the label, with its type arguments.
+    effect: Tag,
+    /// [`BodyInfer::name_providers`] at the opening.
+    around: Vec<Option<(ExprId, Vec<Tag>)>>,
+    /// How many of [`OpenSite::withs`], the innermost ones, are in the same function as the
+    /// opening. `None` if that is the init itself, not a closure or a local fn in it.
+    own_withs: Option<usize>,
+    /// The innermost `with` of that function that provides the effect that declares the member.
+    /// Where the provider is known only at run time, what is opened ends with this one at the
+    /// latest.
+    nearest: Option<ExprId>,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -1078,6 +1096,7 @@ impl<'a> BodyInfer<'a> {
         self.infer_effects();
         self.trait_obligations = std::mem::take(&mut self.item_obligations);
         self.check_traits();
+        self.resolve_opens();
         self.solve_errors();
         self.finish_opens();
         self.check_rejoins();

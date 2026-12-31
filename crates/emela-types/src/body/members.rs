@@ -5,27 +5,57 @@ use emela_resolve::hir::{
 };
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FieldTy, Keep, OpenSite, RowDiff, cap_effects_name};
+use super::{BodyInfer, FieldTy, Keep, OpenByName, OpenSite, RowDiff, cap_effects_name};
+use crate::decl::layer::Supplier;
 use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, OpenedThrough};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
 
 impl OpenSite {
-    /// What the capability opened records when the provider may be `provider`: the `with` inside
-    /// the init that provides it. `None` when no `with` inside the init does.
-    pub(super) fn opened(&self, provider: &RowElem) -> Option<RowElem> {
-        let RowElem::Cap(c) = provider else {
-            return None;
-        };
-        let with = provider_with(c).filter(|w| self.withs.contains(w))?;
-        Some(RowElem::Cap(CapElem {
-            id: CapId::Item {
-                with,
-                item: crate::ty::OPENED_IN_INIT,
-            },
-            name: self.name.clone(),
-            tag: self.tag.clone(),
+    /// The `with`s inside the init at whose end the handler opened may have to be released, when
+    /// its provider is one of `providers`: those that provide them.
+    ///
+    /// Which one provides it is known only at run time if `providers` come from more than one place,
+    /// or if a closure opens the member through what is outside it. An opening by name then has
+    /// [`OpenByName::nearest`] too.
+    fn may_end_with(&self, providers: &Row) -> Vec<ExprId> {
+        let mut places: Vec<Option<ExprId>> = Vec::new();
+        for e in providers.elems() {
+            let place = match e {
+                RowElem::Cap(c) => provider_with(c).filter(|w| self.withs.contains(w)),
+                _ => None,
+            };
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        if let Some(name) = &self.by_name {
+            let outside = |place: &Option<ExprId>| {
+                name.own_withs.is_some_and(|n| {
+                    let own = &self.withs[self.withs.len() - n..];
+                    place.is_none_or(|w| !own.contains(&w))
+                })
+            };
+            if places.len() > 1 || places.iter().any(outside) {
+                places.push(name.nearest);
+            }
+        }
+        places.into_iter().flatten().collect()
+    }
+
+    /// What the capability opened records when its provider is one of `providers`: the `with`s
+    /// inside the init that it cannot leave.
+    pub(super) fn opened(&self, providers: &Row) -> Row {
+        Row::from_elems(self.may_end_with(providers).into_iter().map(|with| {
+            RowElem::Cap(CapElem {
+                id: CapId::Item {
+                    with,
+                    item: crate::ty::OPENED_IN_INIT,
+                },
+                name: self.name.clone(),
+                tag: self.tag.clone(),
+            })
         }))
     }
 }
@@ -274,7 +304,8 @@ impl BodyInfer<'_> {
     ///
     /// Which `with`s provide `base` is in its capability set. For the value of a local, a field
     /// or a call, that is known only once the sets are solved: the set of the capability opened is
-    /// then a set variable that [`Keep::Opened`] gives its solution.
+    /// then a set variable that [`Keep::Opened`] gives its solution. So it is for a name, whose
+    /// provider may be such a value ([`Self::resolve_opens`]).
     pub(super) fn opened_in_init(
         &mut self,
         expr: ExprId,
@@ -295,6 +326,7 @@ impl BodyInfer<'_> {
         let Some(tag) = tags.first().cloned() else {
             return Ty::Fn(f);
         };
+        let mut by_name = None;
         let providers = match base {
             Some(base) => match self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t)) {
                 Some(t) => match &*t {
@@ -303,45 +335,142 @@ impl BodyInfer<'_> {
                 },
                 None => return Ty::Fn(f),
             },
-            None => match self.program.defs[member].parent {
-                Some(effect) => Row::from_elems([self.anchor_name(&Tag::new(effect))]),
-                None => return Ty::Fn(f),
-            },
+            None => {
+                // The R of the opening is the effect or the label that it names.
+                let Some(effect) = f.uses.effect_tags().next().cloned() else {
+                    return Ty::Fn(f);
+                };
+                let Some(declares) = self.program.defs[member].parent else {
+                    return Ty::Fn(f);
+                };
+                let nearest = match self.anchor_name(&Tag::new(declares)) {
+                    RowElem::Cap(c) => provider_with(&c).filter(|w| self.init_withs.contains(w)),
+                    _ => None,
+                };
+                let around = self.name_providers.clone();
+                let own_withs = around.iter().rposition(Option::is_none).map(|closure| {
+                    let own = around[closure..].iter().flatten();
+                    own.filter(|(w, _)| self.init_withs.contains(w)).count()
+                });
+                by_name = Some(OpenByName {
+                    effect,
+                    around,
+                    own_withs,
+                    nearest,
+                });
+                Row::var(self.ctx.new_row_var())
+            }
         };
         let site = OpenSite {
             expr,
             withs: self.init_withs.clone(),
             providers: providers.clone(),
+            by_name,
             name: self.program.defs[member].name.clone(),
             tag,
         };
         let index = self.open_sites.len();
-        let mut opened = Row::empty();
-        for e in providers.elems() {
-            match e {
-                RowElem::Var(src) => {
-                    let dst = self.ctx.new_row_var();
-                    self.row_diffs.push(RowDiff {
-                        dst,
-                        src: *src,
-                        minus: Vec::new(),
-                        own: Vec::new(),
-                        keep: Keep::Opened(index),
-                    });
-                    opened.insert(RowElem::Var(dst));
-                }
-                e => {
-                    if let Some(e) = site.opened(e) {
-                        opened.insert(e);
-                    }
-                }
-            }
+        let known = Row::from_elems(
+            (providers.elems().iter())
+                .filter(|e| !matches!(e, RowElem::Var(_)))
+                .cloned(),
+        );
+        let mut opened = site.opened(&known);
+        for src in providers.vars() {
+            let dst = self.ctx.new_row_var();
+            self.row_diffs.push(RowDiff {
+                dst,
+                src,
+                minus: Vec::new(),
+                own: Vec::new(),
+                keep: Keep::Opened(index),
+            });
+            opened.insert(RowElem::Var(dst));
         }
         self.open_sites.push(site);
         if !opened.is_empty() {
             f.ret = Ty::Cap(tags, opened);
         }
         Ty::Fn(f)
+    }
+
+    /// Before the sets are solved, once the type arguments of the items of each `with` are known:
+    /// the providers of the handler members opened by name inside an init.
+    pub(super) fn resolve_opens(&mut self) {
+        let sites = std::mem::take(&mut self.open_sites);
+        for site in &sites {
+            if let Some(name) = &site.by_name {
+                let caps = self.name_source(name);
+                self.ctx
+                    .add_subset_of(SetKind::Caps, caps, site.providers.clone(), Origin::Lambda);
+            }
+        }
+        self.open_sites = sites;
+    }
+
+    /// The capabilities that may provide the effect or the label that `name` opens a member of. An
+    /// item `X by S` opens no handler if S is an effect, a label or a capability
+    /// (`[effect.label]`), so what provides S is looked for: an effect or a label in the same
+    /// `with`, then in those around it. Empty if no `with` inside the init provides it, so that its
+    /// provider is a requirement of the init.
+    ///
+    /// The name may be provided by what calls the closure that opens the member, which is not
+    /// known here. [`OpenByName::nearest`] is then taken as its provider.
+    fn name_source(&mut self, name: &OpenByName) -> Row {
+        let program = self.program;
+        let provided_by = |with: ExprId| {
+            RowElem::Cap(CapElem {
+                id: CapId::Named {
+                    provider: with,
+                    effect: name.effect.def,
+                },
+                name: program.defs[name.effect.def].name.clone(),
+                tag: name.effect.clone(),
+            })
+        };
+        let by_caller = || Row::from_elems(name.nearest.map(provided_by));
+        let mut effect = name.effect.map_args(|a| self.ctx.resolve(a));
+        for provider in name.around.iter().rev() {
+            let Some((provider, provides)) = provider else {
+                return by_caller();
+            };
+            let ExprKind::With { handlers, .. } = &program.exprs[*provider].kind else {
+                // A function that provides the effect to the closure passed to it.
+                if (provides.iter()).any(|p| self.ctx.could_be_same_tag(p, &effect)) {
+                    return by_caller();
+                }
+                continue;
+            };
+            let insts = self.item_insts(*provider, handlers);
+            let mut entries = crate::decl::layer::with_entries(
+                program,
+                self.sigs,
+                self.ty_table,
+                handlers,
+                &insts,
+            );
+            entries.retain(|e| e.named);
+            // A later item takes precedence. Each is followed once: items that provide one
+            // another are E4101.
+            while let Some(i) =
+                (entries.iter()).rposition(|e| self.ctx.could_be_same_tag(&e.effect, &effect))
+            {
+                match entries.remove(i).supplier {
+                    Supplier::Handler(_) | Supplier::Member { .. } => {
+                        return Row::from_elems([provided_by(*provider)]);
+                    }
+                    Supplier::Cap(cap) => {
+                        let ty = self.exprs.get(cap).map(|t| self.ctx.shallow_resolve(t));
+                        return match ty.as_deref() {
+                            Some(Ty::Cap(_, caps)) => caps.clone(),
+                            _ => Row::empty(),
+                        };
+                    }
+                    Supplier::Effect(source) => effect = source,
+                }
+            }
+        }
+        Row::empty()
     }
 
     /// Once the sets are solved: the `with` at whose end each handler member opened inside an init
@@ -353,14 +482,9 @@ impl BodyInfer<'_> {
     pub(super) fn finish_opens(&mut self) {
         for site in std::mem::take(&mut self.open_sites) {
             let providers = self.ctx.resolve_row(&site.providers);
-            let with = site
-                .withs
-                .iter()
-                .rev()
-                .copied()
-                .find(|w| providers.caps().any(|c| provider_with(c) == Some(*w)));
-            if let Some(with) = with {
-                self.member_open_withs.insert(site.expr, with);
+            let ends = site.may_end_with(&providers);
+            if let Some(with) = site.withs.iter().rev().find(|w| ends.contains(w)) {
+                self.member_open_withs.insert(site.expr, *with);
             }
         }
     }

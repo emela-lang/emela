@@ -423,6 +423,78 @@ handler Kept(c: use Counter): Logger {
     assert_eq!(out.matches("CapabilityLeak").count(), leaks.len(), "{out}");
 }
 
+/// A handler member that an init opens through an item `X by S` records the with that opens the
+/// handler S denotes, or that makes the identity S is (`[effect.handler]`, `[effect.label]`,
+/// #1731, #1732). It leaves that with as E4405, and can leave the with of the item. One opened
+/// through an argument or a requirement of the init records none.
+#[test]
+fn members_opened_through_by_record_the_with_of_the_source() {
+    let leaks = |init: &str| -> Vec<String> {
+        let out = run(&format!(
+            r#"
+effect Alt of Counters
+
+effect Beta of Counters
+
+layer Plains {{ Plain }}
+
+handler Holder(c: use Counter): Logger {{
+  init(cs: use Counters) {{
+    {init}
+  }}
+  fn info(msg) {{ () }}
+}}
+"#
+        ));
+        let leaks = out.lines().filter(|l| l.contains("CapabilityLeak"));
+        leaks
+            .map(|l| l.split('`').nth(1).unwrap_or(l).to_string())
+            .collect()
+    };
+
+    for source in [
+        "with Alt by Plain { Self(c: Alt.Open(1)) }",
+        "with Plain { with Alt by Counters { Self(c: Alt.Open(1)) } }",
+        "with p = Plain { with Alt by p { Self(c: Alt.Open(1)) } }",
+        "with p = Plain { with Counters by p { Self(c: Counters.Open(1)) } }",
+        "with Alt by Plain { with Counters by Alt { Self(c: Counters.Open(1)) } }",
+        "with p = Plain { with Beta by p { with Alt by Beta { Self(c: Alt.Open(1)) } } }",
+        "with Alt by Beta, Beta by Counters, Plain { Self(c: Alt.Open(1)) }",
+        "with Plains { with Alt by Counters { Self(c: Alt.Open(1)) } }",
+        "with x = Alt { Self(c: x.Open(1)) }",
+        "with x = Alt { with Counters by x { Self(c: Counters.Open(1)) } }",
+        "with x = Counters { with Alt by x { Self(c: Alt.Open(1)) } }",
+    ] {
+        let found = leaks(source);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+    }
+
+    // The value of the with that opens the source.
+    for source in [
+        "c = with Alt by Plain { Alt.Open(1) }\n    Self(c:)",
+        "c = with p = Plain { with Counters by p { Counters.Open(1) } }\n    Self(c:)",
+    ] {
+        assert!(!leaks(source).is_empty(), "{source}");
+    }
+
+    for kept in [
+        "with Counters by cs { Self(c: Counters.Open(1)) }",
+        "with Alt by cs { Self(c: Alt.Open(1)) }",
+        "with Counters by Alt { Self(c: Counters.Open(1)) }",
+        "with Alt by Counters { Self(c: Alt.Open(1)) }",
+        "with Alt by Beta, Beta by cs { Self(c: Alt.Open(1)) }",
+        "with Plain { Self(c: Alt.Open(1)) }",
+        "with _p = Plain { with Counters by cs { Self(c: Counters.Open(1)) } }",
+        "with p = Plain {
+      c = with Counters by p { Counters.Open(1) }
+      d = with Alt by p { Alt.Open(c.next()) }
+      Self(c: cs.Open(d.next()))
+    }",
+    ] {
+        assert_eq!(leaks(kept), Vec::<String>::new(), "{kept}");
+    }
+}
+
 /// The capabilities that an init receives as arguments are captured by the item of a with that runs
 /// the init, whatever the init does with them (`[effect.use]`, `[type.rules]`): the with that made
 /// them removes them, and a capability parameter of the caller stays in the caller's R. A capability

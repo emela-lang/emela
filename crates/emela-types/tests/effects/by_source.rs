@@ -345,7 +345,8 @@ fn forms_of_x() {
 
 /// `[effect.escape]`: the capability of X is that of the with even when S is a capability that
 /// lives longer. E4405 in the value of the with, in a closure, in a task of an outer group, and in
-/// the value that an init makes. The source itself is not the capability of the with.
+/// the value that an init makes. The source itself is not the capability of the with, and neither is
+/// a handler that an init opens through it.
 #[test]
 fn the_capability_of_x_ends_with_the_with() {
     for body in [
@@ -361,10 +362,6 @@ fn the_capability_of_x_ends_with_the_with() {
         );
     }
     reports(
-        "handler Kept(log: use Logger): Clock {\n  init(files: use Files) {\n    with Files by files { Self(log: Files.Open(\"a\")) }\n  }\n  fn now() { 0 }\n}\n",
-        &["CapabilityLeak"],
-    );
-    reports(
         "handler Kept(log: use Logger): Clock {\n  init(c: use Logger) {\n    with Logger by c, x = Logger { Self(log: x) }\n  }\n  fn now() { 0 }\n}\n",
         &["CapabilityLeak"],
     );
@@ -375,6 +372,13 @@ fn the_capability_of_x_ends_with_the_with() {
     ] {
         reports(&format!("fn f(c: use Logger) {{\n  {body}\n}}\n"), &[]);
     }
+    // The item opens no handler and makes no identity, and nothing is released at the end of its
+    // with (`[effect.label]`). What the init opens through it lives as long as the handler of the
+    // init (`[effect.handler]`), as what `files.Open("a")` opens does.
+    reports(
+        "handler Kept(log: use Logger): Clock {\n  init(files: use Files) {\n    with Files by files { Self(log: Files.Open(\"a\")) }\n  }\n  fn now() { 0 }\n}\n",
+        &[],
+    );
 }
 
 /// An S that is wrong is reported once: the body is checked as if X were provided.
