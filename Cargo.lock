@@ -449,7 +449,7 @@ dependencies = [
  "insta",
  "la-arena",
  "rustc-hash 2.1.5",
- "wasm-encoder",
+ "wasm-encoder 0.264.0",
  "wasmparser 0.264.0",
  "wit-component",
  "wit-parser",
@@ -1641,6 +1641,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-encoder"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.264.0",
+]
+
+[[package]]
 name = "wasm-metadata"
 version = "0.261.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1648,7 +1658,7 @@ checksum = "b88de21560ecd49deb8d8f1616b9b695f66fc312c5eca503f43accdc5795339e"
 dependencies = [
  "anyhow",
  "indexmap",
- "wasm-encoder",
+ "wasm-encoder 0.261.0",
  "wasmparser 0.261.0",
 ]
 
@@ -1805,7 +1815,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
- "wasm-encoder",
+ "wasm-encoder 0.261.0",
  "wasm-metadata",
  "wasmparser 0.261.0",
  "wit-parser",
