@@ -538,9 +538,7 @@ impl<B: BuiltinModules> Typecheck<B> {
                     && let Some(parse) = self.parse_of(s.module)
                     && let Some(help) = rejoin_comparison_help(parse, s.range)
                 {
-                    return out
-                        .with_note(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE)
-                        .with_help(help);
+                    return out.with_help(help);
                 }
                 if let (emela_types::DiagnosticKind::MatchOnLogical(m), Some(rhs)) =
                     (&d.kind, d.span)
@@ -785,9 +783,8 @@ fn last_lambda_after_or_line(parse: &Parse, range: line_index::TextRange) -> boo
 
 /// The help of E3001 at a postfix `?` or `?T?` that is the right operand of a comparison and
 /// binds more tightly than what the program meant (`x == e?T?`): apply the operator to the
-/// parenthesized comparison, `(x == e)?T?` (Experimental `option-error-operators`,
-/// `[fn.operator]`, `[diag.list]`). Postfix `!` gets no such help: `(x == opt)!` would apply it
-/// to a Bool.
+/// parenthesized comparison, `(x == e)?T?` (`[fn.operator]`, `[diag.list]`). Postfix `!` gets
+/// no such help: `(x == opt)!` would apply it to a Bool.
 ///
 /// `None` elsewhere, or when the source is not on one line.
 fn rejoin_comparison_help(parse: &Parse, range: line_index::TextRange) -> Option<String> {

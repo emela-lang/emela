@@ -2586,17 +2586,14 @@ fn main() {
     );
 }
 
-/// Experimental `option-error-operators` (`[error.escape]`, `[fn.loop]`): `e!` and `e?` keep
-/// their operand, the `T` of `e?T?` is resolved as an error of a fails clause (a type parameter
-/// or another kind of name is E2106), and a call to the name of a loop expression in the operand
-/// is E3111. Without the feature, each operator is reported (E1109 in the driver).
+/// `[error.escape]`, `[fn.loop]`: `e!` and `e?` keep their operand, the `T` of `e?T?` is
+/// resolved as an error of a fails clause (a type parameter or another kind of name is E2106), and
+/// a call to the name of a loop expression in the operand is E3111.
 #[test]
 fn postfix_divert_and_rejoin() {
-    insta::assert_snapshot!(run(&[
-        (
-            "main.emel",
-            r#"# experimental: option-error-operators
-error Boom
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r#"error Boom
 type User(id: Int)
 
 fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
@@ -2610,9 +2607,7 @@ fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
   }
 }
 "#,
-        ),
-        ("off.emel", "fn h(o: Option[Int]) {\n  { o! }?\n}\n"),
-    ]));
+    )]));
 }
 
 /// Experimental `ensure` (`[fn.ensure]`): an ensure statement and its rest are an if (the Bool

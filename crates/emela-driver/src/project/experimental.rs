@@ -58,8 +58,9 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: emela_resolve::OPTION_ERROR_OPERATORS,
         since: "0.29.2",
-        stage: Stage::Experimental,
-        summary: "Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, and `Option.Missing`",
+        stage: Stage::Stable,
+        summary: "Stable in 0.30: postfix `!`, `?` and `?T?` operators, `Result[A, E]`, and \
+                  `Option.Missing`",
     },
     Feature {
         name: emela_resolve::UNSIGNED_INT,

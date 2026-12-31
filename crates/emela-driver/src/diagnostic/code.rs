@@ -137,8 +137,7 @@ pub const SELF_CALL_NOT_GUARANTEED: &str = "W3102";
 pub const UNDECLARED_ERRORS: &str = "E3201";
 pub const NOT_AN_ERROR: &str = "E3202";
 pub const INVALID_ESCAPE_ARM: &str = "E3203";
-/// The operand of postfix `!` is not an Option, a Result or Never (Experimental
-/// `option-error-operators`).
+/// The operand of postfix `!` is not an Option, a Result or Never.
 pub const DIVERT_OPERAND: &str = "E3204";
 /// The operand of postfix `?` does not have `Option.Missing` in its E.
 pub const REJOIN_NOTHING: &str = "E3205";

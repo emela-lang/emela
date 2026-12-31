@@ -134,7 +134,6 @@ impl Diagnostic {
         };
         let mut label = None;
         let mut help = None;
-        let mut note = None;
         let (severity, code, message) = match &diagnostic.kind {
             DiagnosticKind::UndefinedName {
                 name,
@@ -536,29 +535,11 @@ impl Diagnostic {
                 code::SHADOWS_PRELUDE,
                 format!("`{name}` shadows the prelude's `{name}`"),
             ),
-            // Without the feature the grammar has no postfix `!` or `?`: the statement was
-            // expected to end before it (E1109, `[intro.experimental]`).
-            DiagnosticKind::RejoinNotError { name, found } => {
-                note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Error,
-                    code::WRONG_KIND_OF_NAME,
-                    format!("expected an error, found {found} `{name}`"),
-                )
-            }
-            DiagnosticKind::DisabledOperator { op } => {
-                let feature = emela_resolve::OPTION_ERROR_OPERATORS;
-                help = Some(format!(
-                    "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
-                     or with `--experimental-{feature}`"
-                ));
-                note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Error,
-                    emela_syntax::DiagnosticCode::ExpectedStatementEnd.as_str(),
-                    format!("postfix `{op}` is an experimental operator"),
-                )
-            }
+            DiagnosticKind::RejoinNotError { name, found } => (
+                Severity::Error,
+                code::WRONG_KIND_OF_NAME,
+                format!("expected an error, found {found} `{name}`"),
+            ),
             DiagnosticKind::BreakOutsideFor { in_function } => {
                 if *in_function {
                     help = Some(
@@ -588,9 +569,6 @@ impl Diagnostic {
             }
             DiagnosticKind::LoopCallNotTail { name, reason, at } => {
                 label = first_here(&Some(*at)).map(|span| (span, why_not_tail(reason)));
-                if matches!(reason, NotTail::Divert | NotTail::Rejoin { .. }) {
-                    note = Some(crate::diagnostic::OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                }
                 (
                     Severity::Error,
                     code::LOOP_CALL_NOT_TAIL,
@@ -614,9 +592,6 @@ impl Diagnostic {
             .at(location);
         if let Some((span, message)) = label {
             out = out.with_label(span, message);
-        }
-        if let Some(note) = note {
-            out = out.with_note(note);
         }
         if let Some(help) = help {
             out = out.with_help(help);

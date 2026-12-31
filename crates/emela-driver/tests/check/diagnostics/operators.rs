@@ -1,66 +1,87 @@
-//! Diagnostics of postfix `!` and `?` (Experimental `option-error-operators`): what a module that
-//! does not enable the feature sees (`[intro.experimental]`), and the diagnostics of the feature
-//! as the user sees them, each with the note of the feature (`[diag.list]`).
+//! Diagnostics of postfix `!` and `?`, `Result` and `Option.Missing` as the user sees them
+//! (`[diag.list]`).
 
 use emela_driver::{Typecheck, render};
 
 use super::check_files;
 
-/// The diagnostics of `src` as `app/src/main.emel` of a project whose `Pome.toml` is `manifest`.
-fn rendered(manifest: &str, src: &str) -> String {
+/// The diagnostics of `src` as `app/src/main.emel` of a project.
+fn rendered(src: &str) -> String {
+    rendered_with("", &[("app/src/main.emel", src)])
+}
+
+/// The diagnostics of `sources` of a project whose `Pome.toml` is `manifest`.
+fn rendered_with(manifest: &str, sources: &[(&str, &str)]) -> String {
     let mut frontend = Typecheck::default();
-    let analysis = check_files(
-        &[("app/Pome.toml", manifest), ("app/src/main.emel", src)],
-        "app",
-        &mut frontend,
-    );
+    let files = [&[("app/Pome.toml", manifest)], sources].concat();
+    let analysis = check_files(&files, "app", &mut frontend);
     render(&analysis.diagnostics, &analysis.sources, false)
 }
 
-const ENABLED: &str = "[experimental]\noption-error-operators = true\n";
-
-/// `[intro.experimental]`: without the feature the grammar has no postfix `!` or `?`, so each is
-/// E1109 with a help that names the feature; `Result`, `Ok`, `Err` and `Option.Missing` are not
-/// found, nor is `Bool.Unmet`, which no module declares; and a program's own `Result` shadows
-/// nothing (no W2102).
+/// `[intro.experimental]`: the name of the stable feature is accepted with W2304, and changes
+/// nothing: `Option.Missing` can be imported with it or without it.
 #[test]
-fn without_the_feature() {
-    insta::assert_snapshot!(rendered(
-        "",
-        r#"enum Result {
-  Fine
-}
-
-fn main() {
-  a = Some(1)!
-  b = { Some(1)! }?
-  c = Int.parse("1")?ParseError?
-  d: Option[Ok] = None
-  e = Option.Missing
-  f = Bool.Unmet
-  g = Fine
-  ()
-}
-"#
+fn name_of_the_stable_feature() {
+    let src =
+        "import Option.{Missing}\n\nfn main() {\n  Some(1)! escape { Missing -> 0 }\n  ()\n}\n";
+    assert_eq!(rendered(src), "");
+    insta::assert_snapshot!(rendered_with(
+        "[experimental]\noption-error-operators = true\n",
+        &[("app/src/main.emel", src)]
     ));
 }
 
-/// `[intro.experimental]`: without the feature, an import does not find `Option.Missing` either.
+/// `[lib.prelude]`, `[module.resolution]`: a module that defines or imports `Result`, `Ok` or
+/// `Err` keeps its meaning, and gets W2102 for each. Its own `Result` is not the one of the
+/// Prelude: the second type argument can be any type (no E3202), and it can have more variants.
 #[test]
-fn import_without_the_feature() {
-    let src = "import Option.{Missing}\n\nfn main() {\n  ()\n}\n";
-    insta::assert_snapshot!(rendered("", src));
-    assert!(!rendered(ENABLED, src).contains("error"));
+fn own_result_shadows_the_prelude() {
+    insta::assert_snapshot!(rendered_with(
+        "",
+        &[
+            (
+                "app/src/outcome.emel",
+                r#"pub enum Result[A, E] {
+  Ok(A)
+  Err(E)
+  Pending
 }
 
-/// `[kw.non-keyword]`, `[lib.prelude]`: with the feature, `Result`, `Ok` and `Err` are in the
+pub fn or_zero(r: Result[Int, String]) -> Int {
+  r match {
+    Ok(v)   -> v
+    Err(_)  -> 0
+    Pending -> 1
+  }
+}
+"#
+            ),
+            (
+                "app/src/main.emel",
+                r#"import Outcome.{Result, Ok, Err}
+
+fn parse(s: String) -> Result[Int, String] {
+  if s == "1" { Ok(1) } else { Err("not one") }
+}
+
+fn main() {
+  n: Int = Outcome.or_zero(parse("1"))
+  dbg(n)
+  ()
+}
+"#
+            ),
+        ]
+    ));
+}
+
+/// `[kw.non-keyword]`, `[lib.prelude]`: `Result`, `Ok` and `Err` are in the
 /// Prelude, so a definition of the same name gets W2102. `Option.Missing` is not in the Prelude:
 /// a program's own `Missing` shadows nothing and is another error. The module `Bool` has no
 /// `Unmet` (E2102, `[api.bool]`), and a program's own `Unmet` is an error like any other.
 #[test]
-fn names_of_the_feature() {
+fn names_of_the_prelude() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"enum Result {
   Fine
 }
@@ -90,7 +111,6 @@ fn main() {
 #[test]
 fn names_and_tail_positions() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"type User(id: Int)
 
 fn not_an_error(s: String) -> Int {
@@ -131,7 +151,6 @@ fn main() {
 #[test]
 fn diagnostics_of_the_operators() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"error Timeout
 
 fn divert_int(x: Int) -> Int {
@@ -180,7 +199,6 @@ fn main() {
 #[test]
 fn helps_for_precedence() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"fn compared(x: Option[Int], o: Option[Int]) -> Bool fails Option.Missing {
   x == o!
 }
@@ -212,7 +230,6 @@ fn main() {
 #[test]
 fn break_in_an_operand() {
     let shown = rendered(
-        ENABLED,
         r#"import Std.Seq
 
 error Boom

@@ -16,7 +16,7 @@ mod types;
 
 pub(crate) use resolve::why_not_tail;
 
-pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
+pub(crate) use types::ENSURE_NOTE;
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";

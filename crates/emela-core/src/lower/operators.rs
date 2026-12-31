@@ -1,6 +1,5 @@
-//! Postfix `!` and `?` (Experimental `option-error-operators`, `[error.escape]`): each is lowered
-//! to the `match` and `fail`, or the `escape`, that it stands for. Nothing of them is left for the
-//! targets.
+//! Postfix `!` and `?` (`[error.escape]`): each is lowered to the `match` and `fail`, or the
+//! `escape`, that it stands for. Nothing of them is left for the targets.
 
 use emela_resolve::hir::{DefId, ExprId, Res, Span};
 use emela_types::Ty;

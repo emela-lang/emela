@@ -1,4 +1,4 @@
-# Experimental `option-error-operators`: no space before postfix `!` and `?`, nor inside `?T?`
+# No space before postfix `!` and `?`, nor inside `?T?`
 # (`[fmt.space]`).
 fn f() {
   user = users.find(id) !

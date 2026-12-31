@@ -1,49 +1,19 @@
 use super::*;
 
-/// `[intro.experimental]` gates the bundled definitions, including the variants
-/// of `Result`. The same spelling in another module stays visible.
+/// A definition of the bundled core is found by its module and its name: the same name in another
+/// module is another definition.
 #[test]
-fn experimental_names_are_scoped_to_their_owner() {
-    use emela_resolve::experimental_feature;
-    let feature = Some(OPTION_ERROR_OPERATORS);
-    let option = ModuleName::parse("Option");
-    let other = ModuleName::parse("Other");
-    assert_eq!(experimental_feature(None, "Result"), feature);
-    assert_eq!(experimental_feature(None, "Option"), None);
-    assert_eq!(
-        experimental_feature(Some(option.segments()), "Missing"),
-        feature
-    );
-    assert_eq!(
-        experimental_feature(Some(other.segments()), "Missing"),
-        None
-    );
+fn core_definitions_are_found_by_module() {
     let bundled = [
-        ("Prelude", "pub enum Result[A, E] { Ok(A), Err(E) }\n"),
         ("Option", "pub error Missing\n"),
         ("Other", "pub error Missing\n"),
     ];
-    for (features, hidden) in [
-        (&[emela_resolve::ENSURE][..], true),
-        (&[OPTION_ERROR_OPERATORS][..], false),
-    ] {
-        let (p, modules, errors) = resolve_files(&[("main.emel", "")], &bundled, features);
-        assert_eq!(errors, []);
-        let main = modules.lookup(&ModuleName::parse("Main")).unwrap();
-        let core = modules.lookup(&option).unwrap();
-        let missing = p.option_missing().unwrap();
-        assert_eq!(Some(missing), p.core_def("Option", "Missing"));
-        assert_eq!(p.core_def("Option", "Other"), None);
-        for def in [
-            missing,
-            p.prelude_def("Ok").unwrap(),
-            p.prelude_def("Result").unwrap(),
-        ] {
-            assert_eq!(p.hides_experimental(main, def), hidden);
-            assert!(!p.hides_experimental(core, def));
-        }
-        assert!(!p.hides_experimental(main, p.core_def("Other", "Missing").unwrap()));
-    }
+    let (p, _, errors) = resolve_files(&[("main.emel", "")], &bundled, &[]);
+    assert_eq!(errors, []);
+    let missing = p.option_missing().unwrap();
+    assert_eq!(Some(missing), p.core_def("Option", "Missing"));
+    assert_ne!(Some(missing), p.core_def("Other", "Missing"));
+    assert_eq!(p.core_def("Option", "Other"), None);
 }
 
 /// The name of a built-in pair stands for the effect in a bound and for the
@@ -214,52 +184,23 @@ fn imports_do_not_reexport_their_names() {
     assert_eq!(names, ["answer", "answr"]);
 }
 
+/// W2102 for each name of the Prelude that the module defines, a type or a variant.
 #[test]
-fn prelude_shadowing_only_warns_for_enabled_names() {
+fn prelude_shadowing_warns_for_each_name() {
     let src = "type Result(code: Int)\nenum Answer { Ok, Fail }\n";
     let prelude = "pub enum Result[A, E] { Ok(A), Err(E) }\n";
-    for (features, expected) in [
-        (&[][..], &[][..]),
-        (&[OPTION_ERROR_OPERATORS][..], &["Result", "Ok"][..]),
-    ] {
-        let (_, _, errors) =
-            resolve_files(&[("main.emel", src)], &[("Prelude", prelude)], features);
-        let shadowed: Vec<_> = errors
-            .iter()
-            .map(|d| {
-                let DiagnosticKind::ShadowsPrelude { name } = &d.kind else {
-                    panic!("{d:?}")
-                };
-                assert!(d.kind.is_warning());
-                name.as_str()
-            })
-            .collect();
-        assert_eq!(shadowed, expected);
-    }
-}
-
-/// Both a built-in Prelude and a bundled source Prelude can supply
-/// experimental names. This exercises the HIR query without a source file
-/// for the definition itself.
-#[test]
-fn builtin_prelude_observes_the_callers_feature_set() {
-    use emela_resolve::hir::{DefData, DefModule};
-    for (features, hidden) in [(&[][..], true), (&[OPTION_ERROR_OPERATORS][..], false)] {
-        let (mut p, modules, errors) = resolve_files(&[("main.emel", "")], &[], features);
-        assert_eq!(errors, []);
-        let main = modules.lookup(&ModuleName::parse("Main")).unwrap();
-        let result = p.defs.alloc(DefData {
-            name: "Result".into(),
-            kind: DefKind::Enum,
-            module: DefModule::Prelude,
-            span: None,
-            parent: None,
-            is_pub: true,
-            is_opaque: false,
-        });
-        assert_eq!(p.hides_experimental(main, result), hidden);
-        assert!(!p.hides_experimental(main, p.prelude_def("Option").unwrap()));
-    }
+    let (_, _, errors) = resolve_files(&[("main.emel", src)], &[("Prelude", prelude)], &[]);
+    let shadowed: Vec<_> = errors
+        .iter()
+        .map(|d| {
+            let DiagnosticKind::ShadowsPrelude { name } = &d.kind else {
+                panic!("{d:?}")
+            };
+            assert!(d.kind.is_warning());
+            name.as_str()
+        })
+        .collect();
+    assert_eq!(shadowed, ["Result", "Ok"]);
 }
 
 /// One import introduces both the enum in the type namespace and a

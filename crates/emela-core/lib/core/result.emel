@@ -1,6 +1,5 @@
 # Functions on Result (`[api.result]`). Result itself is the Prelude enum (prelude.emel).
-# Experimental (`option-error-operators`): only the modules that enable it see this module's
-# type. Only conversion, extraction and predicates are provided; the standard library keeps
+# Only conversion, extraction and predicates are provided; the standard library keeps
 # reporting failures with `fails` (`[lib.api-rules]`).
 
 import Rootstock.Repr

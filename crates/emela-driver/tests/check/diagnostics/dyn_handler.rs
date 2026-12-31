@@ -1082,13 +1082,12 @@ handler Two(r: use Reader): Reader {
 /// `[error.fails]`: `Option.Missing` in the inferred E of a `pub dyn handler` is W3203.
 #[test]
 fn missing_in_a_public_signature() {
-    let manifest = "[experimental]\noption-error-operators = true\n";
     let src = "pub dyn handler First(xs: List[Int]) -> Reader {
   x = xs.get(0)!
   provide { fn read() { x } }
 }
 ";
-    let found = diagnostics(manifest, DECLARATIONS, src);
+    let found = diagnostics("", DECLARATIONS, src);
     let expected = "warning[W3203]: error `Option.Missing` is in the public signature of `First`";
     assert!(found.iter().any(|d| d.ends_with(expected)), "{found:#?}");
 }

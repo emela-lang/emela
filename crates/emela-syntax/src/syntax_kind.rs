@@ -402,12 +402,10 @@ pub enum SyntaxKind {
     FIELD_EXPR,
     /// `!valid` `-x`
     PREFIX_EXPR,
-    /// `users.find(id)!`, the divert operator (Experimental `option-error-operators`,
-    /// `[error.escape]`).
+    /// `users.find(id)!`, the divert operator (`[error.escape]`).
     DIVERT_EXPR,
-    /// `{ ... }?` `Int.parse(s)?ParseError?`, the rejoin operator (Experimental
-    /// `option-error-operators`, `[error.escape]`). Children: the operand, `?`, and for `?T?`
-    /// the PATH of `T` and the closing `?`.
+    /// `{ ... }?` `Int.parse(s)?ParseError?`, the rejoin operator (`[error.escape]`).
+    /// Children: the operand, `?`, and for `?T?` the PATH of `T` and the closing `?`.
     REJOIN_EXPR,
     /// `a + b` `xs |> f`
     BIN_EXPR,

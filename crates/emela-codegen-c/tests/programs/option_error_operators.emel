@@ -1,4 +1,3 @@
-# experimental: option-error-operators
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 

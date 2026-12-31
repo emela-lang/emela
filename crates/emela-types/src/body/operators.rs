@@ -1,5 +1,4 @@
-//! Postfix `!` and `?` (Experimental `option-error-operators`, `[error.escape]`,
-//! `[type.rules]`).
+//! Postfix `!` and `?` (`[error.escape]`, `[type.rules]`).
 //!
 //! - `e!` diverts the absence held by an Option or a Result into `fails`. Its type comes from
 //!   the type of `e`. When that is still a type variable where `e!` is inferred, the result is a

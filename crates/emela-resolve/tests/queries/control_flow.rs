@@ -50,7 +50,7 @@ fn f() {
   loop retry() { retry()?Bad? }
 }
 "#;
-    let (_, _, errors) = resolve_files(&[("main.emel", src)], &[], &[OPTION_ERROR_OPERATORS]);
+    let (_, _, errors) = resolve_files(&[("main.emel", src)], &[], &[]);
     let reasons: Vec<_> = errors
         .into_iter()
         .map(|d| match d.kind {
@@ -180,7 +180,7 @@ fn instead_span_and_binding_scope() {
 #[test]
 fn rejoin_diagnostics_do_not_relabel_earlier_errors() {
     let src = "type File(id: Int)\nfn f() {\n  Int\n  1?File?\n}\n";
-    let (_, _, errors) = resolve_files(&[("main.emel", src)], &[], &[OPTION_ERROR_OPERATORS]);
+    let (_, _, errors) = resolve_files(&[("main.emel", src)], &[], &[]);
     let [value, tag] = errors.as_slice() else {
         panic!("{errors:?}")
     };

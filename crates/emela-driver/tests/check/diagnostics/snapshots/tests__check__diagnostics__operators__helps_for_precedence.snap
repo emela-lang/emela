@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/operators.rs
-expression: "rendered(ENABLED,\nr#\"fn compared(x: Option[Int], o: Option[Int]) -> Bool fails Option.Missing {\n  x == o!\n}\n\nfn compared_rejoin(x: Int, o: Option[Int]) -> Bool {\n  x == { o! }?\n}\n\nfn compared_named(x: Int, s: String) -> Bool {\n  x == Int.parse(s)?ParseError?\n}\n\nfn count(n: Int) -> Bool {\n  n > 0!\n}\n\nfn negated(n: Option[Int]) -> Bool fails Option.Missing {\n  !n!\n}\n\nfn main() {\n  ()\n}\n\"#)"
+expression: "rendered(r#\"fn compared(x: Option[Int], o: Option[Int]) -> Bool fails Option.Missing {\n  x == o!\n}\n\nfn compared_rejoin(x: Int, o: Option[Int]) -> Bool {\n  x == { o! }?\n}\n\nfn compared_named(x: Int, s: String) -> Bool {\n  x == Int.parse(s)?ParseError?\n}\n\nfn count(n: Int) -> Bool {\n  n > 0!\n}\n\nfn negated(n: Option[Int]) -> Bool fails Option.Missing {\n  !n!\n}\n\nfn main() {\n  ()\n}\n\"#)"
 ---
 error[E3001]: type mismatch: expected `Option[Int]`, found `Int`
    ╭─[ src/main.emel:2:8 ]
@@ -17,7 +17,6 @@ error[E3001]: type mismatch: expected `Int`, found `Option[Int]`
    │        ───┬───  
    │           ╰───── 
 ───╯
-   = note: experimental feature `option-error-operators`
    = help: `?` applies to the right operand only; to apply it to the comparison, write `(x == { o! })?`
 
 error[E3001]: type mismatch: expected `Int`, found `Result[Int, ParseError]`
@@ -27,7 +26,6 @@ error[E3001]: type mismatch: expected `Int`, found `Result[Int, ParseError]`
     │        ────────────┬───────────  
     │                    ╰───────────── 
 ────╯
-   = note: experimental feature `option-error-operators`
    = help: `?ParseError?` applies to the right operand only; to apply it to the comparison, write `(x == Int.parse(s))?ParseError?`
 
 error[E3204]: cannot apply `!` to value of type `Int`
@@ -37,7 +35,6 @@ error[E3204]: cannot apply `!` to value of type `Int`
     │       ─┬  
     │        ╰── 
 ────╯
-   = note: experimental feature `option-error-operators`
 
 error[E3001]: type mismatch: expected `Bool`, found `Int`
     ╭─[ src/main.emel:18:4 ]

@@ -246,21 +246,17 @@ pub enum DiagnosticKind {
     /// An `escape` arm `_` on an expression whose E is empty (W3201, `[diag.list]`). A warning.
     NoErrorRaised,
     /// The operand of postfix `!` is not an Option, a Result or Never, or its type is
-    /// not determined when inference of the definition finishes (E3204, Experimental
-    /// `option-error-operators`, `[type.rules]`).
+    /// not determined when inference of the definition finishes (E3204, `[type.rules]`).
     DivertOperand { found: Ty },
     /// The E of the operand of postfix `?` does not have `Option.Missing` as a concrete tag
-    /// (E3205, Experimental `option-error-operators`). `errors` are its concrete tags, for the
-    /// message and the help that suggests `?T?`.
+    /// (E3205). `errors` are its concrete tags, for the message and the help that suggests `?T?`.
     RejoinNothing { errors: Vec<SmolStr> },
-    /// `?T?` on an operand that never raises `T` (W3201, Experimental `option-error-operators`).
-    /// A warning.
+    /// `?T?` on an operand that never raises `T` (W3201). A warning.
     RejoinUnraised { error: SmolStr },
-    /// The second type argument of `Result` is not a single error type (E3202, Experimental
-    /// `option-error-operators`, `[api.result]`).
+    /// The second type argument of `Result` is not a single error type (E3202, `[api.result]`).
     ResultNotError { found: Ty },
-    /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
-    /// Experimental `option-error-operators`, `[error.fails]`). A warning.
+    /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203, `[error.fails]`).
+    /// A warning.
     ///
     /// `returns` is false for a `dyn handler` and a `dyn handler` member, which return no value.
     PublicAbsence {

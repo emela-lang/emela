@@ -703,7 +703,7 @@ module.exports = grammar({
       choice(field('field', $.identifier), $._type_name_as_field),
     )),
 
-    // Postfix `!` and `?` / `?T?` (Experimental `option-error-operators`, [grammar.expr]). A line
+    // Postfix `!` and `?` / `?T?` ([grammar.expr]). A line
     // break never precedes them: the scanner does not continue a line that starts with `!` or `?`
     // ([lex.continuation]).
     divert_expression: $ => prec(PREC.postfix, seq(

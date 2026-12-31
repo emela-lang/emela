@@ -1,6 +1,5 @@
-//! Postfix `!` and `?` (Experimental `option-error-operators`): their types and error sets
-//! (`[type.rules]`, `[error.escape]`), their compile errors (E3202, E3204, E3205, W3201) and
-//! W3203 (`[error.fails]`).
+//! Postfix `!` and `?`: their types and error sets (`[type.rules]`, `[error.escape]`), their
+//! compile errors (E3202, E3204, E3205, W3201) and W3203 (`[error.fails]`).
 //!
 //! Besides the `render_bodies` output (declared types, local variables and diagnostics), each
 //! snapshot lists the expressions of `main.emel` with a non-empty E, in source order, as
@@ -14,11 +13,8 @@ use crate::common::check_program;
 
 use common::{render_bodies, resolve_main};
 
-const FEATURE: &str = "# experimental: option-error-operators\n";
-
 fn render(src: &str) -> String {
-    let src = format!("{FEATURE}{src}");
-    let (program, module, _) = resolve_main(&src);
+    let (program, module, _) = resolve_main(src);
     let types = check_program(&program);
     let cons = &types.ty_table.cons;
     let mut rows: Vec<_> = types
@@ -31,7 +27,7 @@ fn render(src: &str) -> String {
         })
         .collect();
     rows.sort_by_key(|(range, _)| (range.start(), std::cmp::Reverse(range.end())));
-    let mut out = render_bodies(&src);
+    let mut out = render_bodies(src);
     out.push_str("--- E\n");
     for (range, row) in rows {
         let text = &src[usize::from(range.start())..usize::from(range.end())];
