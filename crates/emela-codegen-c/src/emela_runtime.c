@@ -2219,6 +2219,8 @@ void em_kernel_enter(em_ref state) {
 
 /* The functions to call after a turn of the event loop (`em_run`). */
 static em_vec em_laters = {NULL, 0, 0};
+/* How many were taken from its start so far. */
+static uint64_t em_laters_taken = 0;
 
 void em_kernel_later(em_ref f) {
   em_dup(f);
@@ -2741,6 +2743,10 @@ static bool em_on_runtime_thread(void) {
   return pthread_equal(pthread_self(), em_runtime_thread) != 0;
 }
 
+/* Whether a callback of the event loop runs, and no Emela code in it: where the host may enter a
+ * loop of its own (`em_run_ready`). */
+static bool em_host_turn = false;
+
 static void em_require_runtime_thread(const char *function) {
   if (!em_on_runtime_thread()) {
     fprintf(stderr, "emela: %s was called outside the runtime's thread\n", function);
@@ -2975,8 +2981,11 @@ static void em_task_deliver(em_htask *t) {
   em_ref done = c->done;
   c->done = NULL;
   if (done != NULL) {
+    bool was = em_host_turn;
+    em_host_turn = false;
     ((void (*)(em_ref, int32_t))em_closure_fn(done))(done, c->result.mode == EM_THROW);
     em_drop(done);
+    em_host_turn = was;
   }
   em_drop(o);
 }
@@ -3157,11 +3166,20 @@ void em_on_writable(int fd, em_task *h, em_callback cb, void *ctx) {
   em_register(EM_REG_WRITE, 0, fd, em_task_of(h, "em_on_writable"), cb, ctx);
 }
 
+/* Calls a callback of `em_on_cancel`. An interruption calls it from inside Emela code, so it is not a
+ * place for a loop of the host, also when `em_on_cancel` calls it on the spot. */
+static void em_call_cancelled(em_callback cb, em_task *h, void *ctx) {
+  bool was = em_host_turn;
+  em_host_turn = false;
+  cb(h, ctx);
+  em_host_turn = was;
+}
+
 void em_on_cancel(em_task *h, em_callback cb, void *ctx) {
   em_htask *t = em_task_of(h, "em_on_cancel");
   if (t == NULL) return;
   if (t->cancelled) {
-    if (cb != NULL && !em_task_done(t)) cb(h, ctx);
+    if (cb != NULL && !em_task_done(t)) em_call_cancelled(cb, h, ctx);
     return;
   }
   t->on_cancel = cb;
@@ -3177,7 +3195,7 @@ static void em_task_cancel(em_htask *t) {
   if (o != NULL) em_call_of(o)->task = NULL;
   em_callback cb = t->on_cancel;
   t->on_cancel = NULL;
-  if (cb != NULL) cb(t->handle, t->cancel_ctx);
+  if (cb != NULL) em_call_cancelled(cb, t->handle, t->cancel_ctx);
   em_drop(o);
 }
 
@@ -3282,11 +3300,17 @@ static bool em_loop_busy(void) {
   return any;
 }
 
-/* Delivers the completions from other threads, in the order they came. */
-static void em_loop_inbox(void) {
+/* Reads what `em_wake` wrote. The inbox is looked at after this, not before: a completion is in the
+ * inbox before its byte is written, so one that comes later leaves a byte. */
+static void em_woken(void) {
   char buf[64];
   while (read(em_wake_fds[0], buf, sizeof buf) > 0) {
   }
+}
+
+/* Delivers the completions from other threads, in the order they came. */
+static void em_loop_inbox(void) {
+  em_woken();
   pthread_mutex_lock(&em_inbox_lock);
   em_htask *head = em_inbox_head;
   em_twice *tw = em_inbox_twice;
@@ -3315,7 +3339,10 @@ static void em_reg_fire(em_reg *g) {
   void *ctx = g->ctx;
   em_reg_unlink(g);
   em_reg_remove(g);
+  bool was = em_host_turn;
+  em_host_turn = true;
   cb(h, ctx);
+  em_host_turn = was;
 }
 
 static bool em_run_over;
@@ -3376,6 +3403,16 @@ static void em_loop_turn(bool block) {
     if (g->at > em_loop_now || g->seq >= limit) break;
     em_reg_fire(g);
   }
+}
+
+/* Whether a turn of the loop that does not wait would find something. */
+static bool em_loop_ready(void) {
+  if (em_fds.len > 0) return true;
+  if (em_timers.len > 0 && em_timers.items[0]->at <= em_loop_now) return true;
+  pthread_mutex_lock(&em_inbox_lock);
+  bool any = em_inbox_head != NULL || em_inbox_twice != NULL;
+  pthread_mutex_unlock(&em_inbox_lock);
+  return any;
 }
 
 /* The run ended: what is still registered is dropped. Tasks left uncompleted are not freed (the
@@ -3466,30 +3503,90 @@ static void em_task_fail_run(em_ref message) {
     return;
   }
   em_dup(state);
+  bool was = em_host_turn;
+  em_host_turn = false;
   em_sched->crash(state, em_cause_of(em_defect_new(&em_desc_defect, message, NULL)));
+  em_host_turn = was;
 }
 
-/* Calls what `Kernel.later` was given before the turn of the event loop. */
+/* Calls what `Kernel.later` was given before the turn of the event loop.
+ *
+ * It stays in `em_laters` during the turn: a callback may enter a loop of the host
+ * (`em_run_ready`), which then calls it, and the fibers that wait for it do not have to wait for
+ * the end of that loop. */
 static void em_run_laters(void) {
-  em_vec fs = em_laters;
-  em_laters = (em_vec){NULL, 0, 0};
+  uint64_t limit = em_laters_taken + em_laters.len;
   em_loop_turn(false);
-  for (size_t i = 0; i < fs.len; i++) {
-    if (!em_run_over) em_call0(fs.items[i], EM_REPR_VOID);
-    em_drop(fs.items[i]);
+  while (em_laters_taken < limit && em_laters.len > 0) {
+    em_ref f = em_laters.items[0];
+    em_laters.len--;
+    memmove(em_laters.items, em_laters.items + 1, em_laters.len * sizeof(em_ref));
+    em_laters_taken++;
+    if (!em_run_over) em_call0(f, EM_REPR_VOID);
+    em_drop(f);
   }
-  em_vec_free(&fs);
+}
+
+/* How long `em_run_ready` goes on while fibers let the host have a turn, in milliseconds. A part of
+ * a frame, so that a window goes on being drawn. */
+#define EM_READY_MS 4
+
+/* Whether the host may run the event loop now. False outside of a launch and after it ended. */
+static bool em_host_loop(const char *function) {
+  em_require_runtime_thread(function);
+  if (!em_in_run || em_run_over) return false;
+  if (!em_host_turn) {
+    fprintf(stderr, "emela: %s was called while Emela code is running\n", function);
+    abort();
+  }
+  return true;
+}
+
+bool em_run_ready(void) {
+  if (!em_host_loop("em_run_ready")) return false;
+  em_host_turn = false;
+  em_loop_now = em_now_ms();
+  int64_t until = em_loop_now + EM_READY_MS;
+  /* The byte of a completion that an earlier turn took before it was written. No turn may come to
+   * read it, and the host would find the descriptor of `em_waits` readable until one does. */
+  em_woken();
+  do {
+    /* Turns that find nothing to do are most of them, and each would ask the system. */
+    if (em_laters.len > 0) em_run_laters();
+    else if (em_loop_ready()) em_loop_turn(false);
+    else em_loop_collect();
+  } while (!em_run_over && em_laters.len > 0 && em_now_ms() < until);
+  em_host_turn = true;
+  return !em_run_over;
+}
+
+size_t em_waits(em_wait *to, size_t cap, int64_t *ms) {
+  *ms = -1;
+  if (!em_host_loop("em_waits")) return 0;
+  size_t n = em_fds.len + 1;
+  for (size_t i = 0; i < n && i < cap; i++) {
+    to[i] = i == 0 ? (em_wait){em_wake_fds[0], false}
+                   : (em_wait){em_fds.items[i - 1]->fd, em_fds.items[i - 1]->kind == EM_REG_WRITE};
+  }
+  if (em_laters.len > 0) {
+    /* `em_run_ready` left some work. */
+    *ms = 0;
+  } else if (em_timers.len > 0) {
+    int64_t d = em_timers.items[0]->at - em_now_ms();
+    *ms = d < 0 ? 0 : d;
+  }
+  return n;
 }
 
 void em_run(em_word (*entry)(void), int32_t repr, bool suspends) {
   em_in_run = true;
+  em_run_over = false;
   em_run_result = em_in_value(em_zero(), false);
   if (!suspends) {
     em_run_result = em_input_taken(entry(), repr == EM_REPR_REF);
   } else {
     em_run_entry = entry;
     em_run_repr = repr;
-    em_run_over = false;
     em_run_state = em_sched->start((em_ref)&em_main_run_value, (em_ref)&em_main_done_value);
     while (!em_run_over) {
       if (em_laters.len > 0) {

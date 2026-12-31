@@ -98,4 +98,43 @@ void em_on_writable(int fd, em_task *task, em_callback callback, void *ctx);
  * replaces the callback. */
 void em_on_cancel(em_task *task, em_callback callback, void *ctx);
 
+/* For a host that has an event loop of its own, that of a window for example, on the runtime's
+ * thread. The host enters it inside a callback of `em_after`, `em_on_readable` or `em_on_writable`,
+ * and leaves it to return from the callback. In between, the event loop of the runtime makes no
+ * iterations of its own.
+ *
+ * Does, without waiting, what is ready: the timers that are due, the file descriptors that are
+ * ready, the completions from other threads, and the fibers that let the host have a turn. Returns
+ * whether the launch goes on: with false, the host leaves its loop.
+ *
+ * It returns after some time even when there is more to do. Then `em_waits` gives 0 milliseconds.
+ *
+ * It also reads the clock that the deadlines of `em_after` count from, so it is called before tasks
+ * are completed, as well as after.
+ *
+ * A callback that it calls may enter a loop of its own in turn, that of a dialog for example. The
+ * whole launch goes on in the inner loop.
+ *
+ * Outside of a launch it does nothing and returns false. When Emela code is running (in an external
+ * function or a callback of `em_on_cancel`), the program is aborted. */
+bool em_run_ready(void);
+
+typedef struct em_wait {
+  int fd;
+  /* Until it can be written to, not read from. */
+  bool writes;
+} em_wait;
+
+/* What the event loop of the runtime waits for, so that a host in a loop of its own can call
+ * `em_run_ready` when it is time. Writes at most `cap` file descriptors to `to`, and returns how many
+ * there are. The first one becomes readable when another thread completes a task; the host does not
+ * read from it. `*ms` becomes the milliseconds until the earliest timer, 0 when there is something to
+ * do already, or -1 without a timer.
+ *
+ * It holds until the next call of a function of this header, or until Emela code runs.
+ *
+ * It is called where `em_run_ready` is. Outside of a launch it writes no descriptor, `*ms` becomes -1,
+ * and it returns 0. */
+size_t em_waits(em_wait *to, size_t cap, int64_t *ms);
+
 #endif
