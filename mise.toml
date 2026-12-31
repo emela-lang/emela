@@ -3,4 +3,4 @@
 [tools]
 "github:emela-lang/emela" = "0.29.3"
 hk = "2.15.0"
-pkl = "0.33.1"
+pkl = "0.33.2"
