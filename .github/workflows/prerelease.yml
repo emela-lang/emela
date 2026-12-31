@@ -102,13 +102,14 @@ jobs:
           name="emela-$TAG-${{ matrix.target }}"
           mkdir -p package
           cp LICENSE package/
-          cp crates/emela-codegen-wasm/data/unicode/17.0.0/LICENSE.txt package/LICENSE-UNICODE
+          python3 scripts/third-party-licenses.py --package emela-cli --target ${{ matrix.target }} --out package
+          licenses="LICENSE THIRD-PARTY-LICENSES.txt COPYRIGHT-RUST-LIBRARY.html"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/${{ matrix.target }}/release/emela.exe package/
-            (cd package && 7z a -tzip "../$name.zip" emela.exe LICENSE LICENSE-UNICODE)
+            (cd package && 7z a -tzip "../$name.zip" emela.exe $licenses)
           else
             cp target/${{ matrix.target }}/release/emela package/
-            tar czf "$name.tar.gz" -C package emela LICENSE LICENSE-UNICODE
+            tar czf "$name.tar.gz" -C package emela $licenses
           fi
 
       - name: Upload artifact

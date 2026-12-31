@@ -1,6 +1,7 @@
 # out/extension.js bundles everything the extension runs (esbuild.mjs).
 **
 !out/extension.js
+!out/THIRD-PARTY-LICENSES.txt
 !syntaxes/**
 !language-configuration.json
 !package.json

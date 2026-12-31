@@ -16,6 +16,14 @@ Release には、配布物の SHA-256 を並べた `SHA256SUMS` も載せる。`
 合わないときと `SHA256SUMS` がないときは入れずに止まる。`SHA256SUMS` のない v0.29.2 以前だけは、
 警告を出して検証せずに入れる。
 
+配布物には、中に入っている第三者のコードのライセンスも入れる。`scripts/third-party-licenses.py` が、
+その target で実際に入る crate を調べて `THIRD-PARTY-LICENSES.txt` に集め、Rust の標準ライブラリの表示を
+toolchain から `COPYRIGHT-RUST-LIBRARY.html` に写す。使ってよいライセンスは、スクリプトの `ACCEPTED` に
+並べてある。そこにあるものを 1 つも選べない crate や、Apache-2.0 を選べないのにライセンスのファイルが
+ない crate を足すと、CI の lint が落ちる。`ACCEPTED` に加えるのは、そのライセンスが求めることをこの表示で
+満たせるかを確かめてからにする。
+コンパイラに第三者のファイルを埋め込むときは、同じディレクトリに `LICENSE` を置けば、これにも入る。
+
 VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」を見る。
 
 ## 正式版（release-plz）
@@ -139,6 +147,9 @@ version は release PR がマージされるまで前のリリースのままに
 `vscode-release.yml` は `editors/vscode` を触る PR ごとに `.vsix` を作り（Actions の
 artifact に載る）、`editors/vscode/vX.Y.Z` タグの push で Marketplace に公開する。タグに
 `/` があるので、`prerelease.yml`（`v*-*`）にも release-plz の `vX.Y.Z` にも当たらない。
+
+`out/extension.js` にまとめた npm のパッケージのライセンスは、`esbuild.mjs` がビルドのたびに
+`out/THIRD-PARTY-LICENSES.txt` に集め、`.vsix` に入れる。
 
 ### セットアップ（初回のみ）
 
