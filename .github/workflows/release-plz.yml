@@ -215,6 +215,10 @@ jobs:
     needs: [release-plz-release, publish-release]
     if: needs.release-plz-release.outputs.tag != ''
     runs-on: ubuntu-latest
+    # Holds the key of emela-bot, and admits only main.
+    environment:
+      name: emela-bot
+      deployment: false
     # The App token does the writing.
     permissions: {}
     steps:
@@ -268,6 +272,10 @@ jobs:
   release-plz-pr:
     name: Release-plz PR
     runs-on: ubuntu-latest
+    # Holds the key of emela-bot, and admits only main.
+    environment:
+      name: emela-bot
+      deployment: false
     # After the release job, so a version bumped by hand (or merged from a
     # release PR) is tagged before this job looks for the latest tag.
     needs: release-plz-release

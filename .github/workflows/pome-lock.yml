@@ -5,10 +5,12 @@ name: Pome lock
 # Renovate's branches and pushes them as emela-bot, whose push (unlike one with
 # GITHUB_TOKEN) starts CI again. renovate.json5 lists emela-bot in `gitIgnoredAuthors`.
 #
-# The released emela is used, so no code from the branch runs while the token exists.
+# `pull_request_target` runs this file as it is on main, which the environment `emela-bot` needs.
+# The job therefore has the key next to files of the pull request: it runs only for Renovate's
+# branches in this repository, and runs nothing from them. The emela it uses is the released one.
 
 on:
-  pull_request:
+  pull_request_target:
     paths: ['**/Pome.toml']
 
 concurrency:
@@ -24,6 +26,10 @@ jobs:
       github.event.pull_request.user.login == 'renovate[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # Holds the key of emela-bot, and admits only main.
+    environment:
+      name: emela-bot
+      deployment: false
     steps:
       - uses: actions/checkout@v7
         with:
