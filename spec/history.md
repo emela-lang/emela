@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-31 (Postfix ? and ! become stable)
+
+- `[diag.list]`, `[grammar.expr]`, `[intro.experimental]`, `[kw.non-keyword]`, `[fn.operator]`, `[fn.loop]`, `[error.fail]`, `[error.escape]`, `[error.fails]`, `[error.not]`, `[type.rules]`, `[trait.builtin]`, `[dyn.order]`, `[lib.prelude]`, `[lib.api-rules]`, `[api.prelude]`, `[api.option]`, `[api.result]`, `[fmt.space]`: The experimental feature `option-error-operators` becomes stable in 0.30.0. Postfix `!`, `?` and `?T?`, the type `Result` with the constructors `Ok` and `Err` in the Prelude, and `Option.Missing` no longer depend on `[experimental]`, and W3203 is reported in every module. A module that defines or imports `Result`, `Ok` or `Err` keeps its meaning, and receives W2102. The name `option-error-operators` is accepted with W2304 (`[intro.experimental]`). The proposals are `option-error-operators` (emela-lang/emela#1034) and `remove-bool-divert` (emela-lang/spec#27); this change is emela-lang/spec#193.
+
 ## 2026-12-31 (scoped with becomes stable)
 
 - `[diag.list]`, `[grammar.expr]`, `[intro.experimental]`, `[kw.contextual]`, `[fn.block]`, `[fn.loop]`, `[effect.with]`, `[fmt.block]`: The experimental feature `scoped-with` becomes stable in 0.30.0. The statement `scoped with` no longer depends on `[experimental]`. The name `scoped-with` is accepted with W2304 (`[intro.experimental]`). The proposal is `scoped-with` (emela-lang/spec#107); this change is emela-lang/spec#190.
