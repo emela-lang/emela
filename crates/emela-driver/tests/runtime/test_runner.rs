@@ -1114,7 +1114,7 @@ fn stuck() {
         None,
     );
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );

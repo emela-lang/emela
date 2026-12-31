@@ -584,11 +584,13 @@ impl BodyInfer<'_> {
             let DefModule::Source(module) = program.defs[handler].module else {
                 continue;
             };
-            // The bundled sources see every feature, and what they do is not the program's.
-            let enabled = (program.modules.get(module)).is_some_and(|items| {
-                !items.is_core && items.sees_feature(emela_resolve::DYN_HANDLER)
-            });
-            if !closed && !enabled {
+            // What the bundled sources do is not the program's.
+            if !closed
+                && program
+                    .modules
+                    .get(module)
+                    .is_none_or(|items| items.is_core)
+            {
                 continue;
             }
             let external = program.external_effect(module);

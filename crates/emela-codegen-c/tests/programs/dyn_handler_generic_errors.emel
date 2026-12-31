@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 # A `with` that opens a `dyn handler` (`[effect.dyn-handler]`) in a function whose E is a set type
 # parameter: the same function is used with an empty E and with one that is not.
 effect Name {

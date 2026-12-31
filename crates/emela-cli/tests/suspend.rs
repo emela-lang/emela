@@ -156,17 +156,18 @@ fn main() {
 fn a_wait_that_never_ends_is_a_defect() {
     let project = Project::new(
         "dropped",
-        r#"handler NeverClock: Clock {
-  fn sleep(ms) {
-    q <- Queue[Int]
-    q.take() escape { QueueClosed -> panic("closed") }
+        r#"dyn handler NeverClock() -> Clock {
+  with q = Queue[Int] {
+    provide {
+      fn sleep(ms) { q.take() escape { QueueClosed -> panic("closed") } }
+    }
   }
 }
 
 fn main() {
   with SystemConsole {
     console <- Console
-    with Queue[Int](capacity: 1), NeverClock {
+    with Queue[Int](capacity: 1), NeverClock() {
       console.print_line("before")
       clock <- Clock
       clock.sleep(1)
@@ -253,11 +254,12 @@ handler JsTimer: Timer {
   fn now() { 42 }
 }
 
-handler InstantTimer: Timer {
-  fn wait(ms) { 0 }
-  fn now() {
-    timer <- Timer
-    timer.now() + 1
+dyn handler InstantTimer() -> Timer {
+  with timer = Timer {
+    provide {
+      fn wait(ms) { 0 }
+      fn now() { timer.now() + 1 }
+    }
   }
 }
 
@@ -282,7 +284,7 @@ fn main() {
     with JsTimer {
       timer <- Timer
       waited = timer.wait(5)
-      with InstantTimer {
+      with InstantTimer() {
         console.print_line("now #{timer.now()} after #{waited}")
       }
       with LocalWait {
@@ -331,25 +333,28 @@ effect Open {
   fn name() -> String
 }
 
-handler Plain(text: String): Open {
-  init(text: String) { Self(text:) }
-  release { _ = dbg("released #{self.text}") }
-  fn name() { self.text }
-}
-
-handler Slow(text: String): Open {
-  init(text: String) { Self(text:) }
-  release {
-    _ = after(20)
-    _ = dbg("released #{self.text}")
+dyn handler Plain(text: String) -> Open {
+  provide {
+    fn name() { text }
+    release { _ = dbg("released #{text}") }
   }
-  fn name() { self.text }
 }
 
-handler Broken(text: String): Open {
-  init(text: String) { Self(text:) }
-  release { panic("#{self.text} is stuck") }
-  fn name() { self.text }
+dyn handler Slow(text: String) -> Open {
+  provide {
+    fn name() { text }
+    release {
+      _ = after(20)
+      _ = dbg("released #{text}")
+    }
+  }
+}
+
+dyn handler Broken(text: String) -> Open {
+  provide {
+    fn name() { text }
+    release { panic("#{text} is stuck") }
+  }
 }
 
 "##;

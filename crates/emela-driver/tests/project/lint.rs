@@ -271,12 +271,12 @@ pub fn walk(n: Int) -> Int {{
     assert_eq!(shown(&analysis), Vec::<String>::new());
 }
 
-/// `[fn.loop]`: the rest of a `scoped with` (Experimental `scoped-with`) is the body of a with, so a
+/// `[fn.loop]`: the rest of a `scoped with` is the body of a with, so a
 /// self call that ends it is not in tail position.
 #[test]
 fn a_self_call_in_the_rest_of_a_scoped_with() {
     let found = self_calls(
-        "[experimental]\nscoped-with = true\n",
+        "",
         "pub fn walk(n: Int) -> Int {
   scoped with Quiet
   if n == 0 { 0 } else { walk(n - 1) }
@@ -888,7 +888,7 @@ fn a_signature_fix_uses_the_diagnosed_name() {
     assert!(remaining.is_empty(), "{remaining:?}");
 }
 
-/// `[module.pub-signature]` (Experimental `dyn-handler`): a `pub dyn handler` that omits the E of
+/// `[module.pub-signature]`: a `pub dyn handler` that omits the E of
 /// its setup is W3003, and `--fix` writes it after the effects.
 #[test]
 fn omitted_fails_of_dyn_handlers() {
@@ -915,10 +915,7 @@ dyn handler Private(n: Int) -> Reader {
   if n > 9 { fail Boom } else { provide { fn read() { n } } }
 }
 ";
-    let fs = MemoryFiles::new([
-        ("/app/Pome.toml", "[experimental]\ndyn-handler = true\n"),
-        ("/app/src/main.emel", text),
-    ]);
+    let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
     assert_eq!(
         linted(&fs, &input(&fs)),
         ["W3003 public dyn handler `Omits` omits `fails Boom`"]

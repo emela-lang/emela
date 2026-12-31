@@ -369,7 +369,7 @@ fn arm(p: &mut Parser<'_>) {
     m.complete(p, MATCH_ARM);
 }
 
-/// `"provide" "{" { provide_item NL } "}"` (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+/// `"provide" "{" { provide_item NL } "}"` (`[effect.dyn-handler]`).
 fn provide_expr(p: &mut Parser<'_>) {
     p.bump();
     handler_items(p, HandlerItems::Provide);
@@ -412,10 +412,8 @@ fn with_expr(p: &mut Parser<'_>) {
     block_or_error(p);
 }
 
-/// `scoped_with = "scoped" "with" ( with_items | "(" with_items ")" )` (Experimental
-/// `scoped-with`, `[fn.block]`). Its body is the rest of its block, so it has none of its own.
-/// Without the feature it is read too, and validation reports it (E1109): a name followed by `with`
-/// on the same line is a syntax error anyway.
+/// `scoped_with = "scoped" "with" ( with_items | "(" with_items ")" )` (`[fn.block]`). Its body is
+/// the rest of its block, so it has none of its own.
 fn scoped_with(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump();
@@ -556,8 +554,7 @@ fn loop_param_list(p: &mut Parser<'_>) {
 
 /// `lower_name "." type_name "(" [ args ] ")"`: a handler member of a capability as an item of
 /// `with`, as an item of `layer`, or on the right of `by` (`[grammar.decl]`, `[grammar.expr]`).
-/// Only a static `handler` member has no arguments (Experimental `dyn-handler`,
-/// `[effect.dyn-handler]`); in a module without the feature, validation reports the missing `(`.
+/// Only a static `handler` member has no arguments (`[effect.dyn-handler]`).
 pub(super) fn cap_member_supply(p: &mut Parser<'_>) {
     let m = p.start();
     let c = p.start();

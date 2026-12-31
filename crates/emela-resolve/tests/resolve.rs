@@ -12,6 +12,23 @@ use la_arena::ArenaMap;
 
 mod queries;
 
+/// [`resolve`] without the warnings of the deprecated forms of a handler (W4004). Many programs of
+/// the tests keep these forms, which are accepted until 0.31. The tests of `emela-driver` cover the
+/// warnings.
+fn resolve_program(
+    modules: &emela_resolve::ModuleMap,
+    trees: &ArenaMap<emela_resolve::ModuleId, emela_syntax::ast::SourceFile>,
+) -> (emela_resolve::hir::Program, Vec<emela_resolve::Diagnostic>) {
+    let (program, mut diagnostics) = resolve(modules, trees, &builtins());
+    diagnostics.retain(|d| {
+        !matches!(
+            d.kind,
+            emela_resolve::DiagnosticKind::DeprecatedHandler { .. }
+        )
+    });
+    (program, diagnostics)
+}
+
 /// A stand-in table of built-in modules, until the core table (#122) lands.
 fn builtins() -> BuiltinTable {
     BuiltinTable::new()
@@ -89,7 +106,7 @@ fn run_with_core(files: &[(&str, &str)], core: &[(&str, &str)]) -> String {
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);
     assert_eq!(graph_diagnostics, []);
-    let (program, diagnostics) = resolve(&modules, &trees, &builtins());
+    let (program, diagnostics) = resolve_program(&modules, &trees);
 
     let mut out = String::new();
     for (id, data) in modules.iter().filter(|(id, _)| !modules.is_core(*id)) {
@@ -807,7 +824,7 @@ fn spans_point_at_source() {
     let (id, _) = modules.iter().next().unwrap();
     let mut trees = ArenaMap::default();
     trees.insert(id, emela_syntax::parse(text).tree());
-    let (program, diagnostics) = resolve(&modules, &trees, &builtins());
+    let (program, diagnostics) = resolve_program(&modules, &trees);
     assert_eq!(diagnostics, []);
     // Every node has a module and a range, and the range lies within the source.
     for (_, expr) in program.exprs.iter() {
@@ -1195,7 +1212,7 @@ fn program(src: &str) -> emela_resolve::hir::Program {
         assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
         trees.insert(id, parse.tree());
     }
-    let (program, diagnostics) = resolve(&modules, &trees, &builtins());
+    let (program, diagnostics) = resolve_program(&modules, &trees);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     program
 }
@@ -1638,7 +1655,7 @@ fn program_with_core(
             .1;
         trees.insert(id, emela_syntax::parse(text).tree());
     }
-    let (program, diagnostics) = resolve(&modules, &trees, &builtins());
+    let (program, diagnostics) = resolve_program(&modules, &trees);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     (program, modules)
 }

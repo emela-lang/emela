@@ -7,8 +7,8 @@ use crate::common;
 
 use std::fmt::Write;
 
+use crate::common::check_program;
 use emela_resolve::hir::{ExprId, Program, Span};
-use emela_types::check_program;
 
 use common::resolve_main;
 

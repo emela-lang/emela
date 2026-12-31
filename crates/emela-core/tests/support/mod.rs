@@ -118,9 +118,16 @@ pub fn resolve_files<'s>(
     let (program, diagnostics) = resolve(&modules, &trees, &NoBuiltins);
     // E1204 is still allowed: it used to be reported on the `@intrinsic` declarations of the
     // bundled sources. The syntax check exempts them now (`emela_syntax` validation).
+    // Many programs keep the deprecated forms of a handler (W4004), which are accepted until 0.31.
     let diagnostics: Vec<_> = diagnostics
         .iter()
         .filter(|d| !d.to_string().contains("E1204"))
+        .filter(|d| {
+            !matches!(
+                d.kind,
+                emela_resolve::DiagnosticKind::DeprecatedHandler { .. }
+            )
+        })
         .collect();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     (program, modules, entry, texts)
@@ -353,18 +360,21 @@ fn try_lower_rooted_lowered_lang(
     // A program that tests how a type parameter that no call determines is instantiated gets
     // W3002 (`[fn.decl]`). A `main` that returns the value a test looks at gets W3001. A program
     // that tests what becomes of code that nothing reaches gets W3101 for an arm that the arms
-    // above it leave nothing to, and W3201 for the arm of an error that is never raised.
+    // above it leave nothing to, and W3201 for the arm of an error that is never raised. The
+    // deprecated forms of a handler get W4003 and W4005.
     let diags: Vec<_> = types
         .diags
         .iter()
-        .filter(|d| {
-            !matches!(
-                d.kind,
+        .filter(|d| match &d.kind {
+            emela_types::DiagnosticKind::UsedByName(used) => !used.deprecated,
+            kind => !matches!(
+                kind,
                 emela_types::DiagnosticKind::UnusedTypeParam { .. }
+                    | emela_types::DiagnosticKind::MemberInInit { .. }
                     | emela_types::DiagnosticKind::MainValueDiscarded { .. }
                     | emela_types::DiagnosticKind::UnreachableArm
                     | emela_types::DiagnosticKind::UnraisedError { .. }
-            )
+            ),
         })
         .collect();
     assert!(diags.is_empty(), "{diags:?}");

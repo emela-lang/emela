@@ -677,7 +677,7 @@ fn effect_decl(p: &mut Parser<'_>, m: Marker) {
 /// `[ "suspend" ] "handler" type_name "(" [ params ] ")" ":" effect_ref { "+" effect_ref }
 /// [ "fails" error_set ]`, a handler member (`[effect.decl]`).
 ///
-/// Experimental `dyn-handler` (`[effect.dyn-handler]`): `"handler" type_name ":" effects`, a static
+/// `[effect.dyn-handler]`: `"handler" type_name ":" effects`, a static
 /// member, and `[ "suspend" ] "dyn" "handler" type_name "(" [ params ] ")" "->" effects
 /// [ "fails" error_set ]`, a dynamic one.
 ///
@@ -806,7 +806,7 @@ fn before_effects(p: &mut Parser<'_>, dynamic: bool) -> bool {
 }
 
 /// A top-level `dyn handler`, or with `member` the implementation of a `dyn handler` member
-/// (Experimental `dyn-handler`, `[grammar.decl]`):
+/// (`[grammar.decl]`):
 ///
 /// `"dyn" "handler" type_name [ type_params ] "(" [ params ] ")" "->" effect_ref { "+" effect_ref }
 /// [ "fails" error_set ] [ block ]`,
@@ -893,7 +893,7 @@ pub(super) fn handler_items(p: &mut Parser<'_>, place: HandlerItems) {
             fn_decl(p, m, true);
             return;
         } else if p.at(HANDLER_KW) && p.nth(1) == TYPE_NAME && p.nth(2) == L_BRACE {
-            // The implementation of a static `handler` member (Experimental `dyn-handler`).
+            // The implementation of a static `handler` member.
             p.bump();
             p.bump();
             handler_items(p, HandlerItems::StaticMember);

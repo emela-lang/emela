@@ -408,7 +408,7 @@ impl EnsureStmt {
 }
 
 ast_node!(
-    /// `scoped with hits = State(0)` (Experimental `scoped-with`, `[fn.block]`).
+    /// `scoped with hits = State(0)` (`[fn.block]`).
     ScopedWith,
     SCOPED_WITH
 );

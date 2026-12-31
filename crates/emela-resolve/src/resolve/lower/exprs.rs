@@ -395,7 +395,7 @@ impl Lower<'_, '_> {
     }
 
     /// A `scoped with` and `rest`, the statements after it in its block, which ends at `end`
-    /// (Experimental `scoped-with`, `[fn.block]`): `with items { rest }`. As that of a with, the
+    /// (`[fn.block]`): `with items { rest }`. As that of a with, the
     /// span of the expression has its body in it: the type checker tells by the spans whether a
     /// with is inside another expression. One without a rest is reported by syntax validation
     /// (E1117).

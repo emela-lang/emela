@@ -102,7 +102,7 @@ fn failures_on(name: &str, main: &str, target: Target) -> Vec<(Target, String, T
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );

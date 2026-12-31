@@ -14,6 +14,14 @@ mod runtime;
 mod stdlib;
 mod targets;
 
+/// Whether a program has no diagnostic besides the warnings of the deprecated forms of a handler
+/// (W4003, W4004, W4005). Many programs of the tests keep these forms, which are accepted until
+/// 0.31 and still have to run. `check::diagnostics::dyn_handler` covers the warnings.
+fn only_deprecations(analysis: &emela_driver::Analysis) -> bool {
+    let deprecated = [Some("W4003"), Some("W4004"), Some("W4005")];
+    (analysis.diagnostics.iter()).all(|d| deprecated.contains(&d.code))
+}
+
 /// Every `.rs` file under this directory that is not a test binary of its own is declared: one
 /// in this directory in this file, one in a directory in that directory's `mod.rs`, or else in
 /// the file of the same name next to the directory (`diagnostics.rs` for `diagnostics/`).

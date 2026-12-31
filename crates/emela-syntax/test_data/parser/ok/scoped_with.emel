@@ -1,4 +1,3 @@
-# experimental: scoped-with
 # A `scoped with` (`[fn.block]`): its items in both forms, in each kind of block.
 fn items() -> Int {
   scoped with ConsoleLogger

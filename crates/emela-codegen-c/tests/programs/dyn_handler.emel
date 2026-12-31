@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 # Dynamic handlers (`[effect.dyn-handler]`): the order of the setups, the operations and the
 # releases, which paths reach a `provide`, and how a value, a failure and a defect leave them.
 import Std.Exit

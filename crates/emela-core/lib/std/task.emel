@@ -44,7 +44,7 @@ pub fn join[A](task: Task[A]) -> A
 ## Provides Tasks. When the body ends, closes the tasks left and waits until they have unwound. A
 ## failure of a task interrupts its siblings and fails the with.
 @intrinsic
-pub handler Tasks[E, R]: Tasks[E, R]
+pub dyn handler Tasks[E, R]() -> Tasks[E, R]
 
 ## The capability to start tasks whose results are not awaited. Only `Background` provides it
 ## (`[task.background]`).
@@ -57,9 +57,7 @@ pub effect Spawn[E, R] {
 ## Provides Spawn. Its release waits until the tasks have ended, without interrupting them. A
 ## failure of a task goes to `on_failure`, called in that task after it has unwound.
 @intrinsic
-pub handler Background[E, R]: Spawn[E, R] {
-  init(on_failure: fn(Cause[E]) -> () uses { R })
-}
+pub dyn handler Background[E, R](on_failure: fn(Cause[E]) -> () uses { R }) -> Spawn[E, R]
 
 ## Runs all of `fs` concurrently and returns their values in order. If one fails, the others are
 ## interrupted and `all` fails.

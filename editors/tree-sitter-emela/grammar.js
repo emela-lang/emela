@@ -23,14 +23,13 @@ const PREC = {
 
 // The reserved words of [kw.reserved] that have syntax, with those of the experimental features:
 // the grammar does not know which features are enabled. `as` and the other words of [kw.future]
-// have none, so the grammar has no token for them. `Self` is not here: see `typeName`. `provide`
-// of the feature `dyn-handler`, which is a name without it, is read as both (`provide_expression`,
-// `_name`), and so is `scoped`, which is a keyword only before `with` (`scoped_with_statement`).
+// have none, so the grammar has no token for them. `Self` is not here: see `typeName`.
+// `scoped` is a keyword only before `with` (`scoped_with_statement`), and a name elsewhere (`_name`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self', 'for', 'break', 'ensure', 'instead',
+  'self', 'for', 'break', 'provide', 'ensure', 'instead',
 ];
 
 module.exports = grammar({
@@ -66,8 +65,6 @@ module.exports = grammar({
   conflicts: $ => [
     // `import A.B.{...}`: the token after `.` tells whether the path goes on.
     [$.module_path],
-    // `if provide { ... }`: a condition, unless a block of items follows.
-    [$.provide_expression, $._name],
   ],
 
   supertypes: $ => [$._expression, $._pattern, $._type, $._declaration],
@@ -321,7 +318,7 @@ module.exports = grammar({
     operation: $ => seq(repeat($.annotation), $._function_head),
 
     // A handler member of an effect ([effect.decl]).
-    // Experimental `dyn-handler` ([effect.dyn-handler]): one without parameters, and `dyn handler`,
+    // [effect.dyn-handler]: one without parameters, and `dyn handler`,
     // whose effects follow `->`. `dyn` is a keyword only before `handler` ([kw.contextual]).
     handler_member: $ => seq(
       repeat($.annotation),
@@ -565,17 +562,14 @@ module.exports = grammar({
       $._expression,
     ),
 
-    // An `identifier` where a statement or an expression may start. The grammar does not know
-    // which features are enabled, and without the feature `dyn-handler` `provide` is a name.
-    // `scoped` is a name except before `with` on the same line ([kw.contextual]).
+    // An `identifier` where a statement or an expression may start. `scoped` is a name except
+    // before `with` on the same line ([kw.contextual]).
     _name: $ => choice(
       $.identifier,
-      alias('provide', $.identifier),
       alias('scoped', $.identifier),
     ),
 
-    // `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
-    // [effect.dyn-handler]).
+    // `provide { fn now() { at }⏎ release { () } }` ([effect.dyn-handler]).
     provide_expression: $ => seq(
       'provide',
       field('body', alias($._handler_item_list, $.declaration_list)),
@@ -598,7 +592,7 @@ module.exports = grammar({
       field('alternative', $.block),
     ),
 
-    // `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, [fn.block]): a with
+    // `scoped with hits = State(0), ConsoleLogger` ([fn.block]): a with
     // whose body is the statements after it in its block.
     scoped_with_statement: $ => seq('scoped', $._with_head),
 

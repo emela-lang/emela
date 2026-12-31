@@ -67,7 +67,6 @@ fn omitted_annotations(
                     data.name
                 ))
                 .with_code(code::OMITTED_ANNOTATIONS)
-                .with_note(crate::diagnostic::DYN_HANDLER_NOTE)
                 .with_span(Span::new(file, span.range)),
             });
         }

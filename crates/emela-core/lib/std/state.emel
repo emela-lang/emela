@@ -27,7 +27,7 @@ pub effect State[S] {
 ## Opens a new state whose value is `initial`. The state ends at the end of the with: read the
 ## value it has then with `get` in the body. Its release does nothing.
 @intrinsic
-pub handler State[S](initial: S): State[S]
+pub dyn handler State[S](initial: S) -> State[S]
 
 ## Opens `State(initial)` without a name, runs `body`, and returns the value of `body` paired with
 ## the final state. `State[S]` is removed from the R of `body`, so the call looks pure from

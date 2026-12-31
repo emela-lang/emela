@@ -149,10 +149,10 @@ fn ensure_文の構文エラーは機能があるときの読み方で出す() {
     );
 }
 
-/// So is a `scoped with` (Experimental `scoped-with`): it is formatted in every file, and refused
+/// So is a `scoped with`: it is formatted, and refused
 /// where it has nothing after it.
 #[test]
-fn scoped_with_は機能を知らずに読む() {
+fn scoped_with_を整形する() {
     let src = "fn f() {\n  scoped with Quiet\n  1\n}\n";
     assert_eq!(format(src).unwrap(), src);
     let Err(FormatError::Syntax(errors)) = format("fn f() {\n  scoped with Quiet\n}\n") else {
@@ -959,7 +959,7 @@ fn markup_of_any_shape() {
     assert_eq!(formatted, 1_000);
 }
 
-/// Experimental `dyn-handler` (`[fmt.block]`, `[fmt.decl]`): one space around `dyn` and before
+/// `[fmt.block]`, `[fmt.decl]`: one space around `dyn` and before
 /// `->`, the parameters broken when the head does not fit, and the items of `provide` one per line
 /// unless they were on one.
 #[test]

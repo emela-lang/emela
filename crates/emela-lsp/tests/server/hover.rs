@@ -1115,7 +1115,7 @@ fn main() {
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let memory =
         |ty: &str| format!("handler Memory[{ty}](value: {ty}): Cell[{ty}]\ninit(value: {ty})");
-    let state = "handler State[Int]: State[Int]\ninit(initial: Int)".to_owned();
+    let state = "dyn handler State[Int](initial: Int) -> State[Int]".to_owned();
     for (line, name, expected) in [
         ("Kept { Lib.Memory", "Memory", memory("String")),
         ("color: Lib.Color", "Color", "enum Color".to_owned()),
@@ -1127,7 +1127,7 @@ fn main() {
         (
             "= Semaphore(",
             "Semaphore",
-            "handler Semaphore: Semaphore\ninit(permits: Int)".to_owned(),
+            "dyn handler Semaphore(permits: Int) -> Semaphore".to_owned(),
         ),
         ("|Lib.Red|", "Red", "Red: Color".to_owned()),
     ] {
@@ -1329,7 +1329,7 @@ fn members_of_an_effect_and_a_module_of_one_name() {
     }
 }
 
-/// Experimental `dyn-handler` (`[lsp.hover]`, `[lsp.symbol]`, `[lsp.completion]`): the name of a
+/// `[lsp.hover]`, `[lsp.symbol]`, `[lsp.completion]`: the name of a
 /// `dyn handler` shows its parameters, effects and E, written or inferred, the outline has what
 /// its `provide` implements, and the members are offered where an item can open one.
 #[test]
@@ -1372,7 +1372,7 @@ fn count(fs: use Files) -> Int fails Boom {
   }
 }
 "#;
-    let manifest = "[experimental]\ndyn-handler = true\n";
+    let manifest = "";
     let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", src)];
     let main = "/app/src/main.emel";
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);

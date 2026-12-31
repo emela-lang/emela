@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 # The setup of a `dyn handler` member opens another `dyn handler` (`[effect.dyn-handler]`), in a
 # program where nothing waits. Keep out of this file, also out of its comments, the words by which
 # a program is taken to need the scheduler (`emela_core::may_need_scheduler`).

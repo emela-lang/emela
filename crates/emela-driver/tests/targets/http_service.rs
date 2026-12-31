@@ -49,7 +49,7 @@ fn build_service_with(name: &str, main: &str, more: &[(&str, &str)]) -> PathBuf 
     let dir = out_dir(name);
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );
@@ -631,7 +631,7 @@ fn run_starts_serve_mjs() {
     let _ = std::fs::remove_dir_all(&options.out_dir);
     let _ = std::fs::remove_dir_all(&node_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );
@@ -862,7 +862,7 @@ fn wasm_serves_the_same_as_js() {
         &wasm,
     );
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );
@@ -981,7 +981,7 @@ await show(new Request("http://example.com/ok"));
         &wasm,
     );
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );
@@ -1172,7 +1172,11 @@ fn wasm_answers_before_spawned_tasks() {
         &mut CoreWasm::default(),
         &wasm,
     );
-    assert_eq!(analysis.diagnostics, []);
+    assert!(
+        crate::only_deprecations(&analysis),
+        "{:?}",
+        analysis.diagnostics
+    );
     let mut wasmtime = Command::new(wasmtime_program());
     wasmtime
         .args(["serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0"])

@@ -1,5 +1,5 @@
-# Handlers with state. `init` runs when a `with` is entered and builds the handler's
-# value; `release` runs when the `with` is left, however its body ends. A `layer`
+# Handlers with state. The body of a `dyn handler` runs when a `with` is entered, up to its
+# `provide`; `release` runs when the `with` is left, however its body ends. A `layer`
 # names a bundle of handlers, and the compiler initializes them in the order their
 # dependencies need.
 
@@ -17,21 +17,16 @@ handler EnvConfig: Config {
   fn prefix() { "v1" }
 }
 
-handler MemoryStore(prefix: String): Store {
-  init {
-    config <- Config
-    console <- Console
+dyn handler MemoryStore() -> Store {
+  with config = Config, console = Console {
     prefix = config.prefix()
     console.print_line("open store #{prefix}")
-    Self(prefix:)
-  }
+    provide {
+      fn get(key) { "#{prefix}/#{key}" }
 
-  release {
-    console <- Console
-    console.print_line("close store #{self.prefix}")
+      release { console.print_line("close store #{prefix}") }
+    }
   }
-
-  fn get(key) { "#{self.prefix}/#{key}" }
 }
 
 layer AppLive {

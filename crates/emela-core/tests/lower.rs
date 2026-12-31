@@ -1765,14 +1765,12 @@ fn f(xs: List[Int], n: Int) -> Int {
     }
 }
 
-/// A `scoped with` and its rest lower to what the with that they stand for lowers to (Experimental
-/// `scoped-with`, `[fn.block]`): several in one block, with a binding, an effect alias, a local fn and
+/// A `scoped with` and its rest lower to what the with that they stand for lowers to
+/// (`[fn.block]`): several in one block, with a binding, an effect alias, a local fn and
 /// an ensure statement between them, and around a `provide` (`[effect.dyn-handler]`).
 #[test]
 fn scoped_with_lowers_to_with() {
-    let head = "# experimental: scoped-with
-# experimental: dyn-handler
-# experimental: ensure
+    let head = "# experimental: ensure
 import Std.State.{State}
 effect Logger { fn info(msg: String) -> () }
 handler Quiet: Logger { fn info(_) { () } }

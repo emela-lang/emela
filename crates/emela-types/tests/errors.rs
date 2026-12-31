@@ -7,8 +7,8 @@ use crate::common;
 
 use std::fmt::Write;
 
+use crate::common::check_program;
 use emela_resolve::hir::DefModule;
-use emela_types::check_program;
 
 use common::{render_bodies, resolve_main};
 
@@ -814,7 +814,7 @@ fn check() -> Int fails Flag {
 "#;
     let (program, module, diagnostics) = crate::common::resolve_main(src);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let types = emela_types::check_program(&program);
+    let types = crate::common::check_program(&program);
     let local: Vec<_> = types
         .diags
         .iter()

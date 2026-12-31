@@ -255,7 +255,7 @@ call s:Expect('Some(user) where', 'where', 'emelaConditional')
 call s:Expect('ensure Some(limit)', 'ensure', 'emelaConditional')
 call s:Expect('ensure Some(limit)', 'where', 'emelaConditional')
 call s:Expect('ensure Some(limit)', 'instead', 'emelaConditional')
-" A `scoped with` (Experimental `scoped-with`).
+" A `scoped with`.
 call s:Expect('scoped with audit', 'scoped', 'emelaContextual')
 call s:Expect('scoped with audit', 'with', 'emelaEffect')
 call s:Expect('Some(user) ->', 'Some', 'emelaPreludeConstructor')

@@ -257,22 +257,36 @@ impl BodyInfer<'_> {
             Some(Item::Member(m)) => m.kind,
             _ => MemberKind::Init,
         };
+        // The name it is opened through: a label keeps its own (`[effect.label]`).
+        let effect = match self.program.member_labels.get(expr) {
+            Some(&label) => self.program.defs[label].name.clone(),
+            None => self.member_effect_name(member),
+        };
+        let through = |cx: &Self| match base {
+            Some(base) => cx.opened_through(base),
+            None => OpenedThrough::Effect,
+        };
         if self.in_init.is_none()
             || self.in_dyn
             || kind != MemberKind::Init
             || !self.member_callees.contains(&expr)
         {
-            let through = match base {
-                Some(base) => self.opened_through(base),
-                None => OpenedThrough::Effect,
-            };
             self.diags.push(Diagnostic {
                 span: Some(span),
                 kind: DiagnosticKind::MemberOutsideInit {
                     member: self.program.defs[member].name.clone(),
-                    effect: self.member_effect_name(member),
+                    effect,
                     kind,
-                    through,
+                    through: through(self),
+                },
+            });
+        } else if !self.in_core() {
+            self.diags.push(Diagnostic {
+                span: Some(self.program.exprs[expr].span),
+                kind: DiagnosticKind::MemberInInit {
+                    member: self.program.defs[member].name.clone(),
+                    effect,
+                    through: through(self),
                 },
             });
         }

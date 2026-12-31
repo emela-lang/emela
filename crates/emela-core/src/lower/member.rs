@@ -5,9 +5,10 @@
 //! handler that provides `E`: it runs the inner handler's init and returns a pair of the handler
 //! value opened and a function that releases it. Its parameters are those of the init, its
 //! failure is the init's, and it is a suspend fn operation exactly when `M` is a
-//! `suspend handler`. The backends need nothing new: opening is an operation call, and the
-//! inner handler is an ordinary handler whose functions take the outer handler's evidence table
-//! (its requirements are the outer handler's).
+//! `suspend handler`. (A `dyn handler` member takes the rest of the `with` instead, except those of
+//! the built-in effects: [`Lowerer::is_dyn_member`].) The backends need nothing new: opening is an
+//! operation call, and the inner handler is an ordinary handler whose functions take the outer
+//! handler's evidence table (its requirements are the outer handler's).
 //!
 //! - An item `x = E.M(a)` or `x = c.M(a)` of `with` calls the operation on the handler of `E`
 //!   (or `c`), binds the pair, and binds x to the handler value opened, with the release
@@ -42,9 +43,15 @@ impl Lowerer<'_> {
         Some(self.hir.effect_ops(effect).len() + pos)
     }
 
-    /// Whether `member` is a `dyn handler` member (`[effect.dyn-handler]`).
+    /// Whether `member` is a `dyn handler` member (`[effect.dyn-handler]`) that takes the rest of the
+    /// `with` (`lower/dynamic.rs`).
+    ///
+    /// Not one of a built-in effect (`Permits`, `[task.semaphore]`): the runtime implements it, so it
+    /// has no setup around a `provide`, and it returns a pair (`lower/builtin_handler.rs`).
     pub(super) fn is_dyn_member(&self, member: DefId) -> bool {
+        let effect = self.hir.defs[member].parent;
         matches!(self.hir.item(member), Some(Item::Member(m)) if m.kind == MemberKind::Dyn)
+            && !effect.is_some_and(|effect| self.is_intrinsic_effect(effect))
     }
 
     /// Whether `member` has a second operation, for a `with` whose rest may suspend

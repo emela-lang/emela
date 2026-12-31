@@ -16,7 +16,7 @@ mod types;
 
 pub(crate) use resolve::why_not_tail;
 
-pub(crate) use types::{DYN_HANDLER_NOTE, ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
+pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";
@@ -152,10 +152,6 @@ impl Diagnostic {
         );
         let out = if feature {
             out.with_note(ENSURE_NOTE)
-        } else if diagnostic.code == DisabledDynHandler {
-            out.from_experimental_feature(emela_syntax::DYN_HANDLER)
-        } else if matches!(diagnostic.code, DisabledScopedWith | ScopedWithWithoutRest) {
-            out.from_experimental_feature(emela_syntax::SCOPED_WITH)
         } else if matches!(
             diagnostic.code,
             DisabledDefaultValue | MisplacedDefaultValue
@@ -175,8 +171,6 @@ impl Diagnostic {
             None => {
                 let feature = match diagnostic.code {
                     DisabledEnsure => emela_syntax::ENSURE,
-                    DisabledDynHandler => emela_syntax::DYN_HANDLER,
-                    DisabledScopedWith => emela_syntax::SCOPED_WITH,
                     DisabledDefaultValue => emela_syntax::DEFAULT_ARGUMENTS,
                     _ => return out,
                 };

@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 effect Files {
   dyn handler Open(path: String): Reader
   suspend dyn handler Wait(): Reader + Writer fails Boom

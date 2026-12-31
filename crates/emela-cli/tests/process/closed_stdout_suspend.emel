@@ -9,12 +9,12 @@ effect Guard {
   fn check() -> ()
 }
 
-handler Released: Guard {
-  init { Self }
-  fn check() { () }
-  release {
-    stderr <- Stderr
-    stderr.print_line("released")
+dyn handler Released() -> Guard {
+  with stderr = Stderr {
+    provide {
+      fn check() { () }
+      release { stderr.print_line("released") }
+    }
   }
 }
 

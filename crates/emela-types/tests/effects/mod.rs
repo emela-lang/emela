@@ -9,8 +9,9 @@ use crate::common;
 
 use std::fmt::Write;
 
+use crate::common::check_program_with;
 use emela_resolve::hir::{DefKind, DefModule};
-use emela_types::{CheckOptions, Supplier, check_program_with};
+use emela_types::{CheckOptions, Supplier};
 
 use common::{resolve_main, write_diagnostics};
 

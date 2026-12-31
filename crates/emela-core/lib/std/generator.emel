@@ -44,9 +44,9 @@ pub effect Generator[Y, I, A, E] {
 ## Makes a generator from `body`, which starts at the first `next`. Its release closes it: a
 ## stopped body is interrupted at its `yield`, and the releases of its withs run.
 @intrinsic
-pub handler Generator[Y, I, A, E, R](
+pub dyn handler Generator[Y, I, A, E, R](
   body: fn(use Yield[Y, I], I) -> A fails E uses { R },
-): Generator[Y, I, A, E]
+) -> Generator[Y, I, A, E]
 
 # `break` fails with this error, which the `for` around it catches. No program can name it.
 error Break

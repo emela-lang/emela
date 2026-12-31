@@ -13,8 +13,8 @@ use emela_resolve::{
     implicit_import, imports, resolve,
 };
 use emela_types::{
-    Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, Signatures, TyCons, TyTable,
-    check_program,
+    CheckOptions, Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, ProgramTypes, Signatures,
+    TyCons, TyTable,
 };
 use la_arena::ArenaMap;
 
@@ -131,8 +131,36 @@ fn resolve_sources(
     }
     let (_, graph_diagnostics) = build_import_graph(&modules, &import_lists);
     assert_eq!(graph_diagnostics, []);
-    let (program, diagnostics) = resolve(&modules, &trees, &NoBuiltins);
+    let (program, mut diagnostics) = resolve(&modules, &trees, &NoBuiltins);
+    diagnostics.retain(|d| !is_deprecated_form(d));
     (program, main, diagnostics, syntax)
+}
+
+/// Whether `d` warns of a deprecated form of a handler (W4004, `[effect.handler]`). Many programs of
+/// the tests keep these forms, which are accepted until 0.31. The tests of `emela-driver` cover the
+/// warnings.
+pub fn is_deprecated_form(d: &Diagnostic) -> bool {
+    matches!(
+        d.kind,
+        emela_resolve::DiagnosticKind::DeprecatedHandler { .. }
+    )
+}
+
+/// [`emela_types::check_program`] without the warnings of [`check_program_with`].
+pub fn check_program(program: &Program) -> ProgramTypes {
+    check_program_with(program, &CheckOptions::default())
+}
+
+/// [`emela_types::check_program_with`] without the warnings of the deprecated uses of a handler
+/// (W4003, W4005): see [`is_deprecated_form`].
+pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramTypes {
+    let mut types = emela_types::check_program_with(program, options);
+    types.diags.retain(|d| match &d.kind {
+        DiagnosticKind::UsedByName(used) => !used.deprecated,
+        DiagnosticKind::MemberInInit { .. } => false,
+        _ => true,
+    });
+    types
 }
 
 /// Formats type diagnostics as `` `List[Int, Int]` WrongTypeArgCount { ... } ``, and mismatches

@@ -929,6 +929,16 @@ impl<'a> BodyInfer<'a> {
             .map(|(_, ty, params)| (ty.clone(), params.clone()))
     }
 
+    /// Whether the definition being inferred is in the bundled sources.
+    fn in_core(&self) -> bool {
+        match &self.module {
+            DefModule::Source(module) => {
+                (self.program.modules.get(*module)).is_none_or(|items| items.is_core)
+            }
+            _ => true,
+        }
+    }
+
     /// Whether the module of the definition being inferred sees what the experimental feature
     /// `name` provides (`[intro.experimental]`).
     fn sees_feature(&self, name: &str) -> bool {

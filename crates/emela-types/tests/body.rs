@@ -8,7 +8,7 @@ use crate::common;
 
 use std::fmt::Write;
 
-use emela_types::check_program;
+use crate::common::check_program;
 
 use common::{render_bodies, render_bodies_recovering, resolve_bundled, resolve_main};
 

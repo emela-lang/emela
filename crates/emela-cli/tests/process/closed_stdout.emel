@@ -13,14 +13,15 @@ effect Guard {
   fn check() -> ()
 }
 
-handler Released: Guard {
-  init { Self }
-  fn check() { () }
-  release {
-    stdout <- Stdout
-    stdout.print_line("discarded")
-    stderr <- Stderr
-    stderr.print_line("released")
+dyn handler Released() -> Guard {
+  with stdout = Stdout, stderr = Stderr {
+    provide {
+      fn check() { () }
+      release {
+        stdout.print_line("discarded")
+        stderr.print_line("released")
+      }
+    }
   }
 }
 

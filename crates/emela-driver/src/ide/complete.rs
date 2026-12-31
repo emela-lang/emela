@@ -67,7 +67,7 @@ const KEYWORDS: &[&str] = &[
 /// [`KEYWORDS`] in a module that enables it.
 const ENSURE_KEYWORDS: &[&str] = &["ensure", "instead"];
 
-/// The reserved word of the experimental feature `dyn-handler` (`[kw.reserved]`), offered with
+/// The reserved word of `[effect.dyn-handler]` (`[kw.reserved]`), offered with
 /// [`KEYWORDS`] in the body of a `dyn handler`.
 const PROVIDE_KEYWORDS: &[&str] = &["provide"];
 

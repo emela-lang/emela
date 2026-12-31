@@ -1840,7 +1840,11 @@ fn a_late_second_completion_runs_the_releases() {
         |_, _| {},
     );
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(codes(&analysis), []);
+    assert!(
+        crate::only_deprecations(&analysis),
+        "{:?}",
+        analysis.diagnostics
+    );
     let output = output.unwrap();
     assert_eq!(
         text(&output.stderr),

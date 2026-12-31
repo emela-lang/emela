@@ -14,7 +14,9 @@ type Typecheck = emela_driver::Typecheck;
 fn checked(files: &[(&str, &str)]) -> (Analysis, TypedProgram) {
     let fs = MemoryFiles::new(files.iter().copied());
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    let (mut analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    // Some programs keep the deprecated forms of a handler, which are accepted until 0.31.
+    (analysis.diagnostics).retain(|d| !matches!(d.code, Some("W4003" | "W4004" | "W4005")));
     (analysis, program.unwrap())
 }
 
@@ -89,12 +91,12 @@ fn main() {
         .unwrap();
     for (needle, declared) in [
         ("State[Int]\n\nlayer", "pub effect "),
-        ("State(0)", "pub handler "),
-        ("State(1)", "pub handler "),
+        ("State(0)", "pub dyn handler "),
+        ("State(1)", "pub dyn handler "),
         ("State[Int] { hits", "pub effect "),
         ("State[Int] { same", "pub effect "),
-        ("State(2)", "pub handler "),
-        ("State(3)", "pub handler "),
+        ("State(2)", "pub dyn handler "),
+        ("State(3)", "pub dyn handler "),
     ] {
         let target = Typecheck::definition(&program, &analysis, file, at(text, needle)).unwrap();
         assert_eq!(spelling(&analysis, &target), "State");
@@ -730,12 +732,12 @@ fn ensure_in_ide_queries() {
     }
 }
 
-/// A `scoped with` (Experimental `scoped-with`, `[fn.block]`): hover shows the type of a name that it
+/// A `scoped with` (`[fn.block]`): hover shows the type of a name that it
 /// binds and highlights find its uses. Completion offers the name from after the statement to the end
 /// of the block, also before the rest is written (E1117), and not in the items nor after the block.
 #[test]
 fn scoped_with_in_ide_queries() {
-    let enabled = "[experimental]\nscoped-with = true\n";
+    let enabled = "";
     let main = "/app/src/main.emel";
     let text = "import Std.State.{State}\n\nfn main() -> Int {\n  n = {\n    scoped with hits = State(0)\n    # Here.\n    hits.get()\n\n  }\n  n + 1\n}\n";
     let (analysis, program) = checked(&[("/app/Pome.toml", enabled), (main, text)]);

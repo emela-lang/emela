@@ -92,6 +92,22 @@ pub enum NotTail {
     Used,
 }
 
+/// What makes a declaration of a handler or a handler member deprecated (W4004,
+/// `[effect.handler]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeprecatedForm {
+    /// A handler with an init, and with a release or not.
+    Init { release: bool },
+    /// A handler with fields and no init, which is E4006 too.
+    Fields { release: bool },
+    /// A handler with a release only.
+    Release,
+    /// `handler H(): E`, with no init or release.
+    EmptyParens,
+    /// A handler member declared with `handler` and parentheses.
+    Member,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticKind {
     /// The file name (without extension) cannot be converted to a type name.
@@ -210,6 +226,13 @@ pub enum DiagnosticKind {
     SecondRelease,
     /// The name of a `dyn handler` as an expression (E4106, `[effect.dyn-handler]`).
     DynHandlerValue { handler: SmolStr },
+    /// A deprecated form of a declaration (W4004, `[effect.handler]`): a top-level handler or a
+    /// handler member. `head` is the declaration that replaces it.
+    DeprecatedHandler {
+        handler: SmolStr,
+        form: DeprecatedForm,
+        head: String,
+    },
     /// `Self` as an expression outside a handler (E2108, `[grammar.expr]`). Inside a handler it
     /// names the handler's constructor, and outside its init that is E4005.
     SelfValueOutside,
@@ -393,7 +416,9 @@ impl DiagnosticKind {
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
-            DiagnosticKind::ShadowedByTypeParam { .. } | DiagnosticKind::ShadowsPrelude { .. }
+            DiagnosticKind::ShadowedByTypeParam { .. }
+                | DiagnosticKind::ShadowsPrelude { .. }
+                | DiagnosticKind::DeprecatedHandler { .. }
         )
     }
 }
@@ -536,6 +561,16 @@ impl fmt::Display for DiagnosticKind {
                 write!(f, "`dyn handler` `{handler}` can only be opened in `with`")
             }
             DiagnosticKind::SecondRelease => f.write_str(SECOND_RELEASE),
+            DiagnosticKind::DeprecatedHandler { handler, form, .. } => {
+                let (what, with) = match form {
+                    DeprecatedForm::Init { .. } => ("handler", "an `init`"),
+                    DeprecatedForm::Fields { .. } => ("handler", "fields"),
+                    DeprecatedForm::Release => ("handler", "a `release`"),
+                    DeprecatedForm::EmptyParens => ("handler", "empty parentheses"),
+                    DeprecatedForm::Member => ("handler member", "parentheses"),
+                };
+                write!(f, "{what} `{handler}` with {with} is deprecated")
+            }
             DiagnosticKind::SelfValueOutside => {
                 f.write_str("`Self` can only be used as a value in the `init` of a handler")
             }
