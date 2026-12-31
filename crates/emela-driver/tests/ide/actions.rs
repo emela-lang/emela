@@ -1093,11 +1093,6 @@ fn a_use_expression_is_bound_by_a_named_item() {
             "  with log = Logger {\n\n    # Keeps it.\n    n = keep(log)\n    n + 1 # the value\n  }\n",
         ),
         (
-            "  s = use State[Int]\n  read(s)\n",
-            "Bind `s` with `with s = State[Int]`",
-            "  with s = State[Int] {\n    read(s)\n  }\n",
-        ),
-        (
             "  log = use Logger\n  _ = \"\"\"\n    a\n      b\n    \"\"\"\n  keep(log)\n",
             "Bind `log` with `with log = Logger`",
             "  with log = Logger {\n    _ = \"\"\"\n    a\n      b\n    \"\"\"\n    keep(log)\n  }\n",
@@ -1132,11 +1127,12 @@ fn a_use_expression_is_bound_by_a_named_item() {
         "{edited}"
     );
 
-    // No statement follows, the type arguments are missing, there is an annotation, or `use E` is
-    // not bound to a name.
+    // No statement follows, the effect has type parameters and is not to be bound by name
+    // (W4301), there is an annotation, or `use E` is not bound to a name.
     for (body, at) in [
         ("  log = use Logger\n", "use Logger\n"),
         ("  s = use State\n  read(s)\n", "use State\n"),
+        ("  s = use State[Int]\n  read(s)\n", "use State[Int]\n"),
         (
             "  log: use Logger = use Logger\n  keep(log)\n",
             "use Logger\n",
@@ -1204,7 +1200,7 @@ fn items_without_parentheses_get_them() {
         assert!(edited.contains(fixed), "{edited}");
         assert_clean(&edited, &[]);
         let (analysis, _, _) = checked(&edited, &[]);
-        assert!(analysis.diagnostics.is_empty(), "{edited}");
+        assert!(crate::only_deprecations(&analysis), "{edited}");
     }
 }
 

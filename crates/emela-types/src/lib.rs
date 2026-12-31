@@ -34,10 +34,10 @@ pub use decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 pub use decl::signature::{InitParams, Signature, Signatures};
 pub use decl::traits::{ImplHead, Traits, Unsatisfied, derivable, head_def, is_capability_type};
 pub use diagnostic::{
-    BoundItem, BoundaryPlace, Diagnostic, DiagnosticKind, EffectContext, HandlerArgsReason,
-    HandlerBodyPart, InnerHandlerMismatch, IoSource, LabelBaseReason, LayerArg, LeakFrom,
-    MatchOnLogical, NonBoundary, OpenedThrough, SetBound, SourceMismatchReason, SuspendingCall,
-    UsedByName,
+    BoundItem, BoundaryPlace, Diagnostic, DiagnosticKind, EffectContext, GenericEffectByName,
+    GenericEffectProvided, HandlerArgsReason, HandlerBodyPart, InnerHandlerMismatch, IoSource,
+    LabelBaseReason, LayerArg, LeakFrom, MatchOnLogical, NonBoundary, OpenedThrough,
+    ProvidedInstead, RewrittenLater, SetBound, SourceMismatchReason, SuspendingCall, UsedByName,
 };
 pub use exhaustiveness::{
     Arm, CtorTable, Lit, MatchCheck, Pat, TyShape, VariantShape, WITNESS_LIMIT, Witness,

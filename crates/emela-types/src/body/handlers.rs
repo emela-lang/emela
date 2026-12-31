@@ -639,6 +639,8 @@ impl BodyInfer<'_> {
                     _ => false,
                 };
                 let cons = &self.ty_table.cons;
+                let is_generic = matches!(elems.first(), Some(RowElem::Tag(t))
+                    if program.is_generic_effect(t.def));
                 let provide = elems.first().map_or_else(SmolStr::default, |e| {
                     self.effect_to_provide(rows.get(body), e, &params)
                 });
@@ -654,6 +656,7 @@ impl BodyInfer<'_> {
                         part,
                         effects,
                         provide,
+                        is_generic,
                         handler: name(top),
                         is_dyn: item(top).is_some_and(HandlerItem::is_dyn),
                         through,

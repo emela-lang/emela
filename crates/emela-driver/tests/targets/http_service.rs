@@ -1263,7 +1263,7 @@ fn a_spawned_task_uses_the_process() {
         &mut CoreWasm::default(),
         &wasm,
     );
-    assert_eq!(analysis.diagnostics, []);
+    assert!(crate::only_deprecations(&analysis));
     let mut wasmtime = Command::new(wasmtime_program());
     wasmtime
         .args(["serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0"])

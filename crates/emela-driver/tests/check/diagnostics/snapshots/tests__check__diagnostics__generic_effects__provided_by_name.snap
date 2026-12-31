@@ -1,0 +1,30 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generic_effects.rs
+expression: "found.join(\"\\n\")"
+---
+2:8 warning[W4102]: providing `State[Int]` by name is deprecated
+= note: a State that a test handler of std requires, like `State[List[String]]` of `TestConsole`, is rewritten together with the handler, from the next minor version (W4103)
+= help: name the item, like `count = State(0)`, and pass `count` to what uses it
+3:8 warning[W4102]: providing `Repo[Int, String]` by name is deprecated
+= help: name the item, like `repo = Fixed`, and pass `repo` to what uses it
+4:8 warning[W4102]: providing `Tasks[{}, {}]` by name is deprecated
+= help: name the item, like `tasks = Tasks()`, and pass `tasks` to what uses it
+5:8 warning[W4102]: providing `Queue[Int]` by name is deprecated
+= help: name the item, like `queue = Queue(capacity: ...)`, and pass `queue` to what uses it
+6:22 warning[W4102]: providing `Repo[Int, String]` by name is deprecated
+= help: name the item, like `repo = Repos.Fresh()`, and pass `repo` to what uses it
+7:8 warning[W4201]: effect `State[Int]` is listed here but never used
+7:8 warning[W4102]: providing `State[Int]` by name is deprecated
+= note: a State that a test handler of std requires, like `State[List[String]]` of `TestConsole`, is rewritten together with the handler, from the next minor version (W4103)
+= help: pass the capability directly, or declare a label, like `effect Hits of State[Int]` and write `Hits by ...`
+8:8 warning[W4201]: effect `Repo[Int, String]` is listed here but never used
+8:8 warning[W4102]: providing `Repo[Int, String]` by name is deprecated
+= help: pass the capability directly, or declare a label, like `effect Hits of Repo[Int, String]` and write `Hits by ...`
+9:8 warning[W4201]: effect `Queue[Int]` is listed here but never used
+9:8 warning[W4102]: providing `Queue[Int]` by name is deprecated
+= help: pass the capability directly instead of providing it by name
+11:13 warning[W4102]: providing `Repo[Int, String]` by name is deprecated
+= help: take the capability as a parameter of the layer
+11:20 warning[W4102]: providing `State[Int]` by name is deprecated
+= note: a State that a test handler of std requires, like `State[List[String]]` of `TestConsole`, is rewritten together with the handler, from the next minor version (W4103)
+= help: take the capability as a parameter of the layer

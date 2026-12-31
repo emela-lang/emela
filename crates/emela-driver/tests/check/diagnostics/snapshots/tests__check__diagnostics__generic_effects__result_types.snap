@@ -1,0 +1,7 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generic_effects.rs
+expression: "found.join(\"\\n\")"
+---
+1:17 warning[W4301]: using `State[Int]` by name is deprecated
+2:16 warning[W4301]: using `State[Int]` by name is deprecated
+3:14 warning[W4301]: using `Tasks` by name is deprecated

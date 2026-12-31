@@ -10,19 +10,30 @@ mod effects;
 mod ensure;
 mod exports;
 mod generators;
+mod generic_effects;
 mod operators;
 mod project;
 mod scoped_with;
 mod types;
 mod variants;
 
-/// [`check_every`] without the warnings of the deprecated forms of a handler (W4003, W4004, W4005).
-/// Many programs of the tests keep these forms, which are accepted until 0.31. `dyn_handler` covers
-/// the warnings.
+/// [`check_every`] without the warnings of [`crate::HANDLER_FORMS`] and [`crate::BY_NAME`], which
+/// `dyn_handler` and `generic_effects` cover.
 fn check_files(files: &[(&str, &str)], path: &str, frontend: &mut impl Frontend) -> Analysis {
+    let mut analysis = check_except(&crate::HANDLER_FORMS, files, path, frontend);
+    (analysis.diagnostics).retain(|d| !crate::BY_NAME.contains(&d.code));
+    analysis
+}
+
+/// [`check_every`] without the diagnostics of `codes`.
+fn check_except(
+    codes: &[Option<&str>],
+    files: &[(&str, &str)],
+    path: &str,
+    frontend: &mut impl Frontend,
+) -> Analysis {
     let mut analysis = check_every(files, path, frontend);
-    let deprecated = [Some("W4003"), Some("W4004"), Some("W4005")];
-    (analysis.diagnostics).retain(|d| !deprecated.contains(&d.code));
+    (analysis.diagnostics).retain(|d| !codes.contains(&d.code));
     analysis
 }
 

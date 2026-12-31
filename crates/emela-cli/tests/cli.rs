@@ -1046,7 +1046,11 @@ fn run_and_test_notes_example() {
     );
     let run = project.emela(&["run"]);
     assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            run.code,
+            run.stdout.as_str(),
+            crate::without_by_name_warnings(&run.stderr),
+        ),
         (
             Some(0),
             "no notes in notes/monday.txt\n1 note(s)\n[\"monday.txt\"]\n",
@@ -1074,7 +1078,11 @@ fn run_and_test_http_example() {
     );
     let run = project.emela(&["run"]);
     assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            run.code,
+            run.stdout.as_str(),
+            crate::without_by_name_warnings(&run.stderr),
+        ),
         (
             Some(0),
             "Emela: typed errors and effects\nstatus 404\n\

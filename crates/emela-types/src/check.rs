@@ -27,6 +27,7 @@ use crate::decl::traits::in_core;
 use crate::diagnostic::EffectContext;
 
 pub(crate) mod boundary;
+mod by_name;
 mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
@@ -254,6 +255,7 @@ fn check(program: &Program, options: &CheckOptions, known: Option<&KnownTypes>) 
         &types.layer_cap_args,
         &mut types.diags,
     );
+    by_name::check(program, &types.ty_table, &sigs, &mut types.diags);
     if !non_patterns.is_empty() {
         let body = body_infer(program, &types, &sigs, &closed, &builtins)
             .infer_non_patterns(non_patterns, &types);

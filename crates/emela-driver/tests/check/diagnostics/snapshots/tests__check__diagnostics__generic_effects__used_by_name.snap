@@ -1,0 +1,22 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generic_effects.rs
+expression: "found.join(\"\\n\")"
+---
+1:22 warning[W4301]: using `State[Int]` by name is deprecated
+2:8 warning[W4301]: using `State[Int]` by name is deprecated
+5:30 warning[W4301]: using `State[Int]` by name is deprecated
+5:61 warning[W4301]: using `State[Int]` by name is deprecated
+6:9 warning[W4301]: using `State[Int]` by name is deprecated
+7:28 warning[W4301]: using `State[Int]` by name is deprecated
+1:25 warning[W4301]: using `State[Int]` by name is deprecated
+2:8 warning[W4102]: providing `Pool[Int]` by name is deprecated
+2:20 warning[W4301]: using `State[Int]` by name is deprecated
+2:32 warning[W4201]: label `Hits` is listed here but never used
+2:40 warning[W4301]: using `State[Int]` by name is deprecated
+2:52 warning[W4201]: label `Users` is listed here but never used
+2:61 warning[W4301]: using `Repo[Int, String]` by name is deprecated
+4:10 warning[W4301]: using `Pool` by name is deprecated
+8:14 warning[W4301]: using `Pool` by name is deprecated
+9:18 warning[W4301]: using `Pool` by name is deprecated
+2:20 warning[W4301]: using `Pool` by name is deprecated
+1:16 warning[W4301]: using `Pool` by name is deprecated

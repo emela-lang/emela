@@ -3,7 +3,7 @@
 
 use emela_driver::{Typecheck, render};
 
-use super::check_every;
+use super::check_except;
 
 /// What the programs below use.
 const DECLARATIONS: &str = r#"import Std.Clock.{Clock}
@@ -28,11 +28,21 @@ fn audit() -> () uses { Logger } {
 pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
     let mut frontend = Typecheck::default();
     let whole = format!("{declarations}{src}");
-    let analysis = check_every(
+    let analysis = check_except(
+        &crate::BY_NAME,
         &[("app/Pome.toml", manifest), ("app/src/main.emel", &whole)],
         "app",
         &mut frontend,
     );
+    summary(&analysis, declarations, false)
+}
+
+/// See [`diagnostics`]. The notes come before the helps.
+pub(super) fn summary(
+    analysis: &emela_driver::Analysis,
+    declarations: &str,
+    with_notes: bool,
+) -> Vec<String> {
     let before = declarations.lines().count();
     let mut out: Vec<String> = Vec::new();
     for line in render(&analysis.diagnostics, &analysis.sources, false).lines() {
@@ -47,7 +57,7 @@ pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<
                 .unwrap_or_default();
             let last = out.last_mut().expect("a diagnostic before its place");
             *last = format!("{}:{column} {last}", line.saturating_sub(before));
-        } else if line.starts_with("   = help: ") {
+        } else if line.starts_with("   = help: ") || with_notes && line.starts_with("   = note: ") {
             out.push(line.trim().to_owned());
         }
     }
@@ -638,29 +648,21 @@ dyn handler Fixed() -> Slow {
 "#;
     let found = diagnostics("", declarations, src);
     let expected = r#"3:9 warning[W4003]: operation `run` uses `Tasks[{}, {}]` by name
-= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+= help: make `Old` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[{}, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 4:5 warning[W4003]: operation `run` uses `Tasks` by name
-= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+= help: make `Old` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[{}, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 10:11 error[E4301]: operation `run` uses `Tasks[{}, {}]` by name
-= help: bind it in `Job` before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+= help: take a capability as a parameter of `Job`, like `x: use Tasks[{}, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 11:7 error[E4301]: operation `run` uses `Tasks` by name
-= help: bind it in `Job` before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+= help: take a capability as a parameter of `Job`, like `x: use Tasks[{}, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 17:9 warning[W4003]: operation `run` uses `Tasks[{}, {}]` by name
-= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
+= help: make `Two` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[{}, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 18:9 warning[W4003]: operation `run` uses `Tasks[Boom, {}]` by name
-= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[Boom, {}] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[Boom, {}] by x { ... }`
+= help: make `Two` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[Boom, {}]`, or open a handler of `Tasks` as a named item around its `provide`
 19:5 warning[W4003]: operation `run` uses `Tasks` by name
-= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[..., ...] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[..., ...] by x { ... }`
+= help: make `Two` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[..., ...]`, or open a handler of `Tasks` as a named item around its `provide`
 19:16 warning[W4003]: operation `run` uses `Tasks` by name
-= help: make `Two` a `dyn handler` and bind it before its `provide`: `with x = Tasks[..., ...] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[..., ...] by x { ... }`"#;
+= help: make `Two` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[..., ...]`, or open a handler of `Tasks` as a named item around its `provide`"#;
     assert_eq!(found.join("\n"), expected);
 }
 
@@ -720,20 +722,15 @@ dyn handler Fixed[B]() -> Cell[B] {
 "#;
     let found = diagnostics("", declarations, src);
     let expected = r#"3:5 warning[W4003]: operation `run` uses `State[B]` by name
-= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = State[B] { provide { ... } }`
-= help: then provide it by name where it is needed: `with State[B] by x { ... }`
+= help: make `Old` a `dyn handler`, and take a capability as a parameter, like `x: use State[B]`, or open a handler of `State` as a named item around its `provide`
 4:9 warning[W4003]: operation `run` uses `Tasks[{}, State[B]]` by name
-= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+= help: make `Old` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[{}, State[B]]`, or open a handler of `Tasks` as a named item around its `provide`
 5:5 warning[W4003]: operation `run` uses `Tasks` by name
-= help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, State[B]] { provide { ... } }`
-= help: then provide it by name where it is needed: `with Tasks[{}, State[B]] by x { ... }`
+= help: make `Old` a `dyn handler`, and take a capability as a parameter, like `x: use Tasks[{}, State[B]]`, or open a handler of `Tasks` as a named item around its `provide`
 11:7 error[E4301]: the setup of `Open` uses `State[C]` by name
-= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
-= help: then provide it by name where it is needed: `with State[C] by x { ... }`
+= help: take a capability as a parameter of `Outer`, like `x: use State[C]`, or open a handler of `State` as a named item around its `provide`
 14:11 error[E4301]: operation `run` uses `State[C]` by name
-= help: bind it in `Outer` before its `provide`: `with x = State[C] { provide { ... } }`
-= help: then provide it by name where it is needed: `with State[C] by x { ... }`"#;
+= help: take a capability as a parameter of `Outer`, like `x: use State[C]`, or open a handler of `State` as a named item around its `provide`"#;
     assert_eq!(found.join("\n"), expected);
 }
 

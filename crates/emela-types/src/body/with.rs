@@ -1025,8 +1025,9 @@ impl BodyInfer<'_> {
 }
 
 /// How an item opens the built-in handler `handler`, with the names of the parameters of its init
-/// (`Queue(capacity: ...)`), for a help.
-fn item_with_params(program: &Program, handler: DefId) -> SmolStr {
+/// (`Queue(capacity: ...)`), for a help. Also for another handler, which has the parentheses that
+/// an item with it has.
+pub(crate) fn item_with_params(program: &Program, handler: DefId) -> SmolStr {
     let name = &program.defs[handler].name;
     let params: Vec<String> = match program.item(handler) {
         // The fields of a built-in handler without a written init are the parameters of its init.
@@ -1042,5 +1043,8 @@ fn item_with_params(program: &Program, handler: DefId) -> SmolStr {
             .collect(),
         _ => Vec::new(),
     };
+    if params.is_empty() && !handler_has_parens(program, handler) {
+        return name.clone();
+    }
     SmolStr::new(format!("{name}({})", params.join(", ")))
 }

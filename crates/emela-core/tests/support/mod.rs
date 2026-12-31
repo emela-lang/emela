@@ -361,7 +361,8 @@ fn try_lower_rooted_lowered_lang(
     // W3002 (`[fn.decl]`). A `main` that returns the value a test looks at gets W3001. A program
     // that tests what becomes of code that nothing reaches gets W3101 for an arm that the arms
     // above it leave nothing to, and W3201 for the arm of an error that is never raised. The
-    // deprecated forms of a handler get W4003 and W4005.
+    // deprecated forms of a handler get W4003 and W4005, and State and Tasks used or provided by
+    // name, which is accepted until 0.31, get W4301, W4102 and W4103.
     let diags: Vec<_> = types
         .diags
         .iter()
@@ -374,6 +375,9 @@ fn try_lower_rooted_lowered_lang(
                     | emela_types::DiagnosticKind::MainValueDiscarded { .. }
                     | emela_types::DiagnosticKind::UnreachableArm
                     | emela_types::DiagnosticKind::UnraisedError { .. }
+                    | emela_types::DiagnosticKind::GenericEffectByName(_)
+                    | emela_types::DiagnosticKind::GenericEffectProvided(_)
+                    | emela_types::DiagnosticKind::TestHandlerWithoutStates { .. }
             ),
         })
         .collect();

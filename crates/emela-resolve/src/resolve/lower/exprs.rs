@@ -673,6 +673,9 @@ impl Lower<'_, '_> {
                     name: SmolStr::new_static("x"),
                 },
             };
+            // Whether the effect has type parameters is known once every item is lowered
+            // ([`Resolver::help_generic_effects`](crate::resolve::Resolver)).
+            self.r.use_exprs.push((self.r.diagnostics.len(), u.expr));
             self.error(
                 u.range,
                 DiagnosticKind::UseExpression {

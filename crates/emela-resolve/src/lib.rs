@@ -14,6 +14,7 @@
 mod builtins;
 mod diagnostic;
 mod dump;
+mod generic_effect;
 mod graph;
 pub mod hir;
 mod module_name;
@@ -28,6 +29,7 @@ pub use diagnostic::{
     MISPLACED_PROVIDE, NotTail, SECOND_RELEASE, UseRewrite, shown_path,
 };
 pub use dump::dump_module;
+pub use generic_effect::CapabilityExample;
 pub use graph::{Import, ImportEdge, ImportGraph, build_import_graph};
 pub use module_name::ModuleName;
 pub use naming::{NameError, is_type_name, to_type_name};

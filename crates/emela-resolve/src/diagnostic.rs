@@ -409,6 +409,9 @@ pub enum UseRewrite {
     /// Anywhere else, `name <- E` for its operations, or `with name = E { ... }` for the value
     /// (`[effect.with]`). `name` is the variable bound to `use E`, or `x`.
     Named { name: SmolStr },
+    /// For an effect with type parameters, wherever it is written: it is not to be used by name
+    /// (`[effect.decl]`), so nothing in place of `use E` gives its capability.
+    Capability(crate::CapabilityExample),
 }
 
 impl DiagnosticKind {

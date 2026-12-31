@@ -217,6 +217,12 @@ pub const HANDLER_ARGS_UNKNOWN: &str = "E4107";
 /// `[effect.with]`: an item of a with or a layer, or the right of `by`, without the parentheses
 /// it has to have.
 pub const ITEM_WITHOUT_PARENS: &str = "E4108";
+/// `[effect.with]`: an item without a name that provides an effect with type parameters, until the
+/// minor version that makes it an error.
+pub const GENERIC_EFFECT_PROVIDED: &str = "W4102";
+/// `[effect.state]`: an item that opens a test handler of std without the capabilities of its
+/// states, until the minor version in which it takes them.
+pub const TEST_HANDLER_WITHOUT_STATES: &str = "W4103";
 
 // E42xx: effect labels and the items `X by S`
 pub const LABEL_BASE: &str = "E4201";
@@ -232,6 +238,9 @@ pub const UNDECLARED_EFFECTS: &str = "E4301";
 pub const NOT_IMMEDIATE: &str = "E4302";
 pub const SUSPENDING_FN_OP: &str = "E4303";
 pub const SET_CONSTRAINT_ON_NON_EFFECT: &str = "E4304";
+/// `[effect.decl]`: the name of an effect with type parameters, which is to be used only through
+/// capabilities and labels, until the minor version that makes it an error.
+pub const GENERIC_EFFECT_BY_NAME: &str = "W4301";
 
 // E44xx: capabilities
 pub const UNKNOWN_OPERATION: &str = "E4401";
@@ -268,6 +277,9 @@ pub const EXPORT_OUTSIDE_ENTRY: &str = "E5102";
 pub const DUPLICATE_EXPORT: &str = "E5103";
 pub const NOT_ENTRY_ADAPTER: &str = "E5104";
 pub const ENTRY_MISMATCH: &str = "E5105";
+/// `[lib.http-service]`: an fn with `@entry(Http.serve)`, until the minor version in which it takes
+/// the capability of its background.
+pub const SERVE_WITHOUT_BACKGROUND: &str = "W5101";
 
 // E52xx: restrictions of a build target
 // E5201 (a callback on the native target) is retired. Its number is not reused (`[diag]`).

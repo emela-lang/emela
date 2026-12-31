@@ -1,0 +1,20 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generic_effects.rs
+expression: "found.join(\"\\n\")"
+---
+2:12 warning[W4103]: from the next minor version, `TestConsole` takes its states as arguments
+= help: from the next minor version, write `with out = State([]), err = State([]) { with TestConsole(out:, err:) { ... } }`, and read the state with `out.get()`
+3:12 warning[W4103]: from the next minor version, `TestClock` takes its states as arguments
+= help: from the next minor version, write `with now = State(Instant.from_unix_milliseconds(0)) { with TestClock(now:) { ... } }`, and read the state with `now.get()`
+4:12 warning[W4103]: from the next minor version, `TestStdin` takes its states as arguments
+= help: from the next minor version, write `with lines = State([]) { with TestStdin(lines:) { ... } }`, and read the state with `lines.get()`
+5:12 warning[W4103]: from the next minor version, `TestStdout` takes its states as arguments
+= help: from the next minor version, write `with out = State("") { with TestStdout(out:) { ... } }`, and read the state with `out.get()`
+6:12 warning[W4103]: from the next minor version, `TestStderr` takes its states as arguments
+= help: from the next minor version, write `with err = State("") { with TestStderr(err:) { ... } }`, and read the state with `err.get()`
+7:12 warning[W4103]: from the next minor version, `TestFileSystem` takes its states as arguments
+= help: from the next minor version, write `with files = State(TestFiles(files: [], directories: [])) { with TestFileSystem(files:) { ... } }`, and read the state with `files.get()`
+8:12 warning[W4103]: from the next minor version, `TestHttp` takes its states as arguments
+= help: from the next minor version, write `with server = State(TestServer(respond:, sent: [])) { with TestHttp(server:) { ... } }`, and read the state with `server.get()`
+9:12 warning[W4103]: from the next minor version, `TestCommand` takes its states as arguments
+= help: from the next minor version, write `with script = State(CommandScript(respond:, received: [])) { with TestCommand(script:) { ... } }`, and read the state with `script.get()`
