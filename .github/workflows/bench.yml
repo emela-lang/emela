@@ -24,15 +24,15 @@ jobs:
   bench:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: bench
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
       # `emela build --target wasm` makes a WASI 0.3 component, which needs wasmtime 49 or newer.
-      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
         with:
           version: 49.0.3
       - name: Build the compiler
@@ -42,7 +42,7 @@ jobs:
           export PATH="$PWD/target/release:$PATH"
           python3 benchmark/run.py --bmf bmf.json
           cat benchmark/results/*.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: bencherdev/bencher@v0.6.24
+      - uses: bencherdev/bencher@b3564a105cc070289444e43ff89d9f2350bdcfa8 # v0.6.24
       - name: Send the results to Bencher
         env:
           BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}

@@ -31,17 +31,17 @@ jobs:
       name: emela-bot
       deployment: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.head_ref }}
           persist-credentials: false
       - name: Generate a token for emela-bot
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - uses: emela-lang/setup-emela/pome-lock@v1
+      - uses: emela-lang/setup-emela/pome-lock@98b35a606efe083f352e5581b74323b98a192cd1 # v1.3.0
         with:
           token: ${{ steps.app-token.outputs.token }}
           author-name: emela-bot[bot]
