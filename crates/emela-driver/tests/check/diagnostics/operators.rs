@@ -146,6 +146,37 @@ fn main() {
     ));
 }
 
+/// `[diag.list]`: two adjacent `?` are E1118 at both, with a help. With the space, or with
+/// parentheses, the program has no error, and both forms have the same type (`[grammar.expr]`).
+#[test]
+fn adjacent_question_marks() {
+    let src = |both: &str| {
+        format!(
+            r#"error Boom
+
+error Late
+
+fn risky(n: Int) -> Int fails Boom | Late {{
+  if n == 1 {{ fail Boom }} else if n == 2 {{ fail Late }} else {{ n }}
+}}
+
+fn both(n: Int) -> Result[Result[Int, Boom], Late] {{
+  {both}
+}}
+
+fn main() {{
+  both(1)
+  ()
+}}
+"#
+        )
+    };
+    insta::assert_snapshot!(rendered(&src("risky(n)?Boom??Late?")));
+    for both in ["risky(n)?Boom? ?Late?", "(risky(n)?Boom?)?Late?"] {
+        assert_eq!(rendered(&src(both)), "", "{both}");
+    }
+}
+
 /// E3204 (with no help, also on a Bool), E3205, W3201 for `?T?`, E3202 for `Result` and W3203,
 /// each with its help (`[diag.list]`).
 #[test]

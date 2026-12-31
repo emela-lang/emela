@@ -464,6 +464,47 @@ fn postfix_rejoin_cannot_start_a_line() {
     }
 }
 
+/// `[grammar.expr]`: two `?` with nothing between them are E1118, once for a run and at the whole
+/// run, and are still read as postfix operators. Whitespace or a parenthesis separates them, and
+/// the rule is about `?` only.
+#[test]
+fn adjacent_question_marks() {
+    let check = |expr: &str| {
+        let src = format!("fn f() {{ {expr} }}\n");
+        let parsed = parse(&src);
+        let found: Vec<_> = (parsed.diagnostics().iter())
+            .map(|d| (d.code.as_str(), src[d.range].to_owned()))
+            .collect();
+        let rejoins = (parsed.syntax().descendants())
+            .filter(|n| n.kind() == SyntaxKind::REJOIN_EXPR)
+            .count();
+        (found, rejoins)
+    };
+    let one = |run: &str| vec![("E1118", run.to_owned())];
+    for (expr, run, rejoins) in [
+        ("e?A??B?", "??", 2),
+        ("e??", "??", 2),
+        ("e??A?", "??", 2),
+        ("e?A??", "??", 2),
+        ("e???", "???", 3),
+        ("\"#{e??}\"", "??", 2),
+    ] {
+        assert_eq!(check(expr), (one(run), rejoins), "{expr}");
+    }
+    let two = [("E1118", "??".to_owned()), ("E1118", "??".to_owned())];
+    assert_eq!(check("(e??, e??)"), (two.to_vec(), 4));
+    for (expr, rejoins) in [
+        ("e?A? ?B?", 2),
+        ("e? ?", 2),
+        ("e?A? ?", 2),
+        ("(e?A?)?B?", 2),
+        ("e?A?!", 1),
+        ("e!?", 1),
+    ] {
+        assert_eq!(check(expr), (vec![], rejoins), "{expr}");
+    }
+}
+
 /// [kw.contextual], [grammar.decl], [grammar.expr]: the same name in a field,
 /// parameter, shorthand argument and field selection.
 #[test]

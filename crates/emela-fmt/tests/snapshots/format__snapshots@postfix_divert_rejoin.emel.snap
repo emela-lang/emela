@@ -3,8 +3,7 @@ source: crates/emela-fmt/tests/format.rs
 expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/postfix_divert_rejoin.emel
 ---
-# No space before postfix `!` and `?`, nor inside `?T?`
-# (`[fmt.space]`).
+# No space before postfix `!` and `?`, nor inside `?T?`, but one between two `?` (`[fmt.space]`).
 fn f() {
   user = users.find(id)!
   city = { users.find(id)!.profile!.address!.city }?
@@ -17,6 +16,10 @@ fn f() {
   wrapped = (count > 0)!
   ok = res?ParseError?.is_ok()
   twice = r!?ParseError?
+  both = risky(n)?Boom? ?Late?
+  nested = o? ?
+  grouped = (risky(n)?Boom?)?Late?
+  back = risky(n)?Boom?!
   final_price = {
     item = items.find(item_id)!
     coupon = coupons.find(coupon_id)!

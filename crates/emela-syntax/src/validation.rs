@@ -18,6 +18,7 @@
 //!   block (E1214).
 //! - Report an ensure statement or a `scoped with` as the last statement of its block (E1116,
 //!   E1117).
+//! - Report two postfix `?` with nothing between them (E1118).
 //! - Report an element of the parentheses of a loop expression that is not a name followed by
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 //! - Report `by` after a named item of a `with`, and `default` after the declaration of a label
@@ -51,6 +52,7 @@ pub(crate) fn validate(
     if tokens.iter().any(may_have_scoped_with) {
         scoped_withs(root, &mut diagnostics);
     }
+    adjacent_questions(root, tokens, &mut diagnostics);
     if tokens.iter().any(|t| t.kind == EQ) {
         default_values(root, features, &mut diagnostics);
     }
@@ -94,6 +96,32 @@ fn is_top_level_fn_param(param: &SyntaxNode) -> bool {
     (param.ancestors().nth(2)).is_some_and(|f| {
         f.kind() == FN_DECL && f.parent().is_some_and(|parent| parent.kind() == ROOT)
     })
+}
+
+/// E1118 for each run of `?` with nothing between them in an expression, at the whole run
+/// (`[grammar.expr]`). The parser has read each of them as a postfix `?` or as a `?` of `?T?`. A `?`
+/// elsewhere is another error already.
+fn adjacent_questions(root: &SyntaxNode, tokens: &[Token], out: &mut Vec<Diagnostic>) {
+    // `tokens` has the whitespace too, so two `?` in a row have nothing between them.
+    for run in tokens.chunk_by(|a, b| a.kind == QUESTION && b.kind == QUESTION) {
+        let [first, .., last] = run else {
+            continue;
+        };
+        let is_postfix = |t: &Token| {
+            (root.token_at_offset(t.range.start()).right_biased())
+                .and_then(|t| t.parent())
+                .is_some_and(|parent| parent.kind() == REJOIN_EXPR)
+        };
+        if run.iter().all(is_postfix) {
+            out.push(Diagnostic {
+                range: first.range.cover(last.range),
+                code: DiagnosticCode::AdjacentQuestions,
+                message: "two `?` cannot be adjacent".to_owned(),
+                note: None,
+                help: Some("write a space between them: `? ?`".to_owned()),
+            });
+        }
+    }
 }
 
 /// E1117 for each `scoped with` that is the last statement of its block, which has no body

@@ -39,6 +39,8 @@ From emela 0.30 on. Use them inside a function, not in its public signature.
 | `expr?` | an `Option`: `None` if `expr` fails with `Option.Missing`, usually from a `!` inside it (`{ a! + b! }?`) |
 | `expr?ParseError?` | a `Result[A, ParseError]`; the other errors keep propagating |
 
+Two `?` cannot touch (E1118): write `e?A? ?B?`, not `e?A??B?`.
+
 A `pub fn` with `Option.Missing` in its errors is W3203: return `Option`, or fail with an error of its own.
 
 ## Handling: `escape` is postfix
