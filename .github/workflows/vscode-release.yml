@@ -4,8 +4,11 @@ name: VSCode extension
 #
 # The tag has a `/` so that neither prerelease.yml (`v*-*`) nor release-plz (`vX.Y.Z`) picks it
 # up. Publishing uses Trusted Publishing: the Marketplace publisher `Emela` has a policy for this
-# repository and this file, and `vsce publish --oidc` exchanges the job's GitHub OIDC token for a
-# Marketplace credential. No secret is stored.
+# repository, this file and the environment `vscode-marketplace`, and `vsce publish --oidc`
+# exchanges the job's GitHub OIDC token for a Marketplace credential. No secret is stored.
+#
+# The policy cannot name a tag, so the environment does: it admits only `editors/vscode/v*` tags,
+# which a ruleset lets only admins push. A branch that edits this file cannot publish.
 on:
   push:
     tags:
@@ -59,6 +62,7 @@ jobs:
     needs: package
     if: ${{ github.event_name == 'push' && github.repository_owner == 'emela-lang' }}
     runs-on: ubuntu-latest
+    environment: vscode-marketplace
     permissions:
       contents: read
       id-token: write

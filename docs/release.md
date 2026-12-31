@@ -143,7 +143,12 @@ artifact に載る）、`editors/vscode/vX.Y.Z` タグの push で Marketplace �
    - repository owner: `emela-lang`
    - repository name: `emela`
    - workflow: `vscode-release.yml`
-   - environment: 空
+   - environment: `vscode-marketplace`
+
+   policy ではタグを指定できないので、公開できる ref は environment の側で絞る。
+   `vscode-marketplace` は `editors/vscode/v*` のタグだけを通す（Settings → Environments）。
+   policy の environment を空にすると、`vscode-release.yml` を書き換えたブランチからも
+   公開できてしまう。
 3. まだ一度も公開していない拡張を Trusted Publishing で出せるかはドキュメントに書かれて
    いない。最初の公開が失敗したら、Actions の artifact の `emela.vsix` を
    https://marketplace.visualstudio.com/manage の publisher `Emela` の画面から手で上げる。
@@ -153,7 +158,8 @@ artifact に載る）、`editors/vscode/vX.Y.Z` タグの push で Marketplace �
 
 1. `editors/vscode/package.json` の `version` を上げ（`npm version X.Y.Z --no-git-tag-version`
    なら `package-lock.json` も変わる）、`editors/vscode/CHANGELOG.md` に節を足す PR を出す。
-2. その PR をマージし、マージしたコミットでタグを打って push する。
+2. その PR をマージし、マージしたコミットでタグを打って push する。`editors/vscode/v*` の
+   タグを作れるのは admin だけ（ruleset `protect-publish-tags`）。
 
    ```sh
    git tag editors/vscode/vX.Y.Z
