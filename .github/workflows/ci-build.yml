@@ -60,7 +60,7 @@ jobs:
         target/debug/deps/emela_*.d
         target/debug/deps/libemela_*
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       # release-plz updates CHANGELOG.md before the README is edited. Run the existing
@@ -88,7 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ steps.changes.outputs.base }}
         run: scripts/ci/base-compiler.sh find "$BASE"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: download
         if: steps.base.outputs.run != ''
         continue-on-error: true
@@ -111,13 +111,13 @@ jobs:
           fi
           echo "compiler: $compiler"
           echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.compiler.outputs.compiler == 'built'
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Of the newest build of main. The wrapper is in the key because cargo does not read it.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: libraries
         if: steps.compiler.outputs.compiler == 'built' && github.event_name == 'pull_request'
         with:
@@ -127,7 +127,7 @@ jobs:
       - name: Keep the libraries that did not change
         if: steps.libraries.outputs.cache-matched-key != ''
         run: scripts/ci/libraries.sh reuse target/libraries.txt
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         if: steps.compiler.outputs.compiler == 'built'
         with:
           tool: cargo-nextest
@@ -141,7 +141,7 @@ jobs:
       - name: List the sources of the libraries
         if: steps.compiler.outputs.compiler == 'built' && github.event_name == 'push'
         run: scripts/ci/libraries.sh record target/libraries.txt
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.compiler.outputs.compiler == 'built' && github.event_name == 'push'
         with:
           path: ${{ env.LIBRARIES }}
@@ -156,14 +156,14 @@ jobs:
           mv tests-long.tar.zst tests.tar.zst
           ls -l tests.tar.zst
       # The archive is already compressed with zstd; compressing it again only costs time.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.compiler.outputs.compiler == 'built' && github.event_name != 'push'
         with:
           name: tests-linux
           path: tests.tar.zst
           compression-level: 0
           retention-days: 1
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.compiler.outputs.compiler != ''
         with:
           name: emela-linux

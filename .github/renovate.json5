@@ -3,7 +3,14 @@
 // The Pomes are found by the shared preset emela-lang/renovate-config.
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:recommended', 'github>emela-lang/renovate-config'],
+  extends: [
+    'config:recommended',
+    // The actions are pinned to the commit of a release, with its version in a comment
+    // (`@<commit> # v1.2.3`), so that moving a tag does not change what a workflow runs. This pins
+    // the ones that a change adds by tag; an update moves the commit and the version together.
+    'helpers:pinGitHubActionDigests',
+    'github>emela-lang/renovate-config',
+  ],
   timezone: 'Asia/Tokyo',
   // One batch of pull requests a week, instead of a stream.
   schedule: ['before 9am on monday'],
@@ -23,6 +30,12 @@
     {
       // A release that is pulled within a few days of publishing is never proposed.
       matchDatasources: ['crate', 'npm'],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      // The same for the actions, whose versions are tags.
+      matchManagers: ['github-actions'],
+      matchDatasources: ['github-tags'],
       minimumReleaseAge: '3 days',
     },
     {

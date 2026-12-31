@@ -54,8 +54,13 @@ GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れな�
 5. `release-plz.yml` が続けて動く。
    1. release-plz が `vX.Y.Z` タグを打ち、下書きの GitHub Release を作る
       （タグを打つのは `emela-cli` パッケージだけ）。
-   2. `build` が Linux と macOS で tarball を、Windows で zip を作り、Release に載せる。
-   3. `publish-release` が `SHA256SUMS` を載せ、下書きを公開する。
+   2. `build` が Linux と macOS で tarball を、Windows で zip を作り、`playground` が
+      ブラウザ版のコンパイラの tarball を作る。どちらも依存のコードを動かすので、
+      リポジトリへの書き込み権限を持たせず、作ったものは Actions の artifact で渡す。
+   3. `publish-release` が artifact と `SHA256SUMS` を Release に載せ、下書きを公開する。
+      配布物に過不足があるときと、載せたものが artifact と違うときは、公開せずに失敗する。
+      載せる途中で失敗したら、この job をやり直せばよい。公開済みの Release は、やり直しても書き換えない。
+      中身が artifact と同じなら成功し、違えば失敗する。
    4. `pin-nix` が tarball の hash を `nix/versions.json` に書く PR を開き、merge queue に入れる。
       これが main に入ると、flake の `emela` がその版を取ってくる。手で pin し直すときは `nix/pin.sh vX.Y.Z`。
 

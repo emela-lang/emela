@@ -44,7 +44,7 @@ jobs:
       grammar: ${{ steps.filter.outputs.grammar }}
       nix: ${{ steps.filter.outputs.nix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - name: Look for changes beyond the documentation
@@ -59,7 +59,7 @@ jobs:
   scripts:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test the scripts
         run: scripts/ci/test.sh
 
@@ -136,7 +136,7 @@ jobs:
     needs: [changes, scripts, lint, platforms, build, platforms-late, rust, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Sum up the jobs
         env:
           EVENT: ${{ github.event_name }}
