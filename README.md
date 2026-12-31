@@ -5,22 +5,46 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.3**. Each release is listed in
+The current release is **0.30.0**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
-| Release | Adds                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 0.20    | The language: data, pattern matching, modules, typed errors and effects, `suspend fn`, handlers with state, fibers, files, an `Http` client, `@test`                                                                                                                                                                                                                                                   |
-| 0.21    | The WebAssembly and C targets, `emela doc`, effect labels                                                                                                                                                                                                                                                                                                                                              |
-| 0.22    | Dependencies (`emela pome`), `@external` files copied to the output                                                                                                                                                                                                                                                                                                                                    |
-| 0.23    | The test root `test/` and `[dev-dependencies]`, more of the language server                                                                                                                                                                                                                                                                                                                            |
-| 0.24    | `trait`, `impl`, `derive` (`Eq`, `Ord`, `Show`), `Std.Map`, `Std.Set`; test helpers move to the Pome [`brix`](https://github.com/emela-lang/brix)                                                                                                                                                                                                                                                      |
-| 0.25    | HTTP services (`@entry(Http.serve)`), `@export`, handler `init` arguments, every construct on WASM, `emela test --reporter`, `emela new`                                                                                                                                                                                                                                                               |
-| 0.26    | Method calls `x.f(a)`, `Std.Bytes`                                                                                                                                                                                                                                                                                                                                                                     |
-| 0.27    | Closures `\|x\| e`, `uses { R }`, `_` in `escape`, `Std.Array`, `Std.Exit`                                                                                                                                                                                                                                                                                                                             |
-| 0.28    | `--target native`, `Std.Process` (arguments, standard input and output, the exit code of `main`), local `fn`, `each`, `Std.Json` and `derive Encode, Decode`, capability types `use E`, handler members, one handler for several effects, `Semaphore` and `Queue`, Bun, `emela doctor`, Windows, the compiler in the browser                                                                           |
-| 0.29    | `Std.Task` (task groups and background tasks in place of fibers), effect aliases `x <- Effect`, capabilities told apart in types and in R, handlers with type parameters, `[C: Capability]`, the `External` of a module for external functions, `Std.Tcp` on JS, `Instant.parse` and `Duration.parse`, an optimising pipeline for the IR, diagnostic codes in bands of 1000; the target `c` is removed |
+### New in 0.30
+
+- **Handlers**: `dyn handler` and `provide` for handlers with parameters, setup and `release`;
+  `scoped with`, whose body is the rest of the block; `with X by S`; delegation with `fn name by e`.
+- **Errors**: postfix `!` takes the value out of an `Option` or a `Result[A, E]` or fails, and
+  postfix `?` turns a failure back into a value.
+- **Concurrency**: `Tasks` replaces `Task.Group`, and generators are read with `for`.
+- **Types**: the unsigned integers `UInt8`, `UInt` and `UInt64`.
+- **Host access**: the effect `Io` marks a computation that touches the host, and `pure fn`
+  declares an external function that does not.
+- **Library and tools**: `Std.Command` runs other programs, `emela lint --fix` applies the automatic
+  quick fixes, and `emela compiler` serves build tools.
+- **Experimental**: default values of parameters (`default-arguments`), the `ensure` statement
+  (`ensure`), and markup in `.emelx` files (`markup`).
+
+0.30 has breaking changes. They are marked **breaking** in [`CHANGELOG.md`](CHANGELOG.md).
+`emela lint --fix` rewrites some of the old forms, and the diagnostics explain the others.
+
+<details>
+<summary>Release history (0.20 to 0.30)</summary>
+
+| Release | Adds | Release notes |
+| --- | --- | --- |
+| 0.30 | `dyn handler`, `scoped with`, postfix `!` and `?`, unsigned integers, generators, `Std.Command`, `emela lint` | [v0.30.0](https://github.com/emela-lang/emela/releases/tag/v0.30.0) |
+| 0.29 | `Std.Task` (task groups and background tasks in place of fibers), effect aliases `x <- Effect`, capabilities told apart in types and in R, handlers with type parameters, `[C: Capability]`, the `External` of a module for external functions, `Std.Tcp` on JS, `Instant.parse` and `Duration.parse`, an optimising pipeline for the IR, diagnostic codes in bands of 1000; the target `c` is removed | [v0.29.0](https://github.com/emela-lang/emela/releases/tag/v0.29.0) |
+| 0.28 | `--target native`, `Std.Process` (arguments, standard input and output, the exit code of `main`), local `fn`, `each`, `Std.Json` and `derive Encode, Decode`, capability types `use E`, handler members, one handler for several effects, `Semaphore` and `Queue`, Bun, `emela doctor`, Windows, the compiler in the browser | [v0.28.0](https://github.com/emela-lang/emela/releases/tag/v0.28.0) |
+| 0.27 | Closures `\|x\| e`, `uses { R }`, `_` in `escape`, `Std.Array`, `Std.Exit` | [v0.27.0](https://github.com/emela-lang/emela/releases/tag/v0.27.0) |
+| 0.26 | Method calls `x.f(a)`, `Std.Bytes` | [v0.26.0](https://github.com/emela-lang/emela/releases/tag/v0.26.0) |
+| 0.25 | HTTP services (`@entry(Http.serve)`), `@export`, handler `init` arguments, every construct on WASM, `emela test --reporter`, `emela new` | [v0.25.0](https://github.com/emela-lang/emela/releases/tag/v0.25.0) |
+| 0.24 | `trait`, `impl`, `derive` (`Eq`, `Ord`, `Show`), `Std.Map`, `Std.Set`; test helpers move to the Pome [`brix`](https://github.com/emela-lang/brix) | [v0.24.0](https://github.com/emela-lang/emela/releases/tag/v0.24.0) |
+| 0.23 | The test root `test/` and `[dev-dependencies]`, more of the language server | [v0.23.0](https://github.com/emela-lang/emela/releases/tag/v0.23.0) |
+| 0.22 | Dependencies (`emela pome`), `@external` files copied to the output | [v0.22.0](https://github.com/emela-lang/emela/releases/tag/v0.22.0) |
+| 0.21 | The WebAssembly and C targets, `emela doc`, effect labels | [v0.21.0](https://github.com/emela-lang/emela/releases/tag/v0.21.0) |
+| 0.20 | The language: data, pattern matching, modules, typed errors and effects, `suspend fn`, handlers with state, fibers, files, an `Http` client, `@test` | [v0.20.0](https://github.com/emela-lang/emela/releases/tag/v0.20.0) |
+
+</details>
 
 The language specification is in [`spec/`](spec/README.md). Changes to it are
 proposed in [emela-lang/spec](https://github.com/emela-lang/spec). The
