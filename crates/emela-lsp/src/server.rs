@@ -108,8 +108,9 @@ pub fn capabilities() -> lsp::ServerCapabilities {
             },
         )),
         completion_provider: Some(lsp::CompletionOptions {
-            // `@` opens attribute names (`[lsp.completion]`).
-            trigger_characters: Some(vec![".".to_owned(), "@".to_owned()]),
+            // `@` opens attribute names, `{` the names of an import, an effect set or an
+            // interpolation (`[lsp.completion]`).
+            trigger_characters: Some(vec![".".to_owned(), "@".to_owned(), "{".to_owned()]),
             ..lsp::CompletionOptions::default()
         }),
         ..lsp::ServerCapabilities::default()
@@ -669,9 +670,17 @@ where
     }
 
     /// Rechecks on the spot, like hover. Filtering by the partially typed name is left to the
-    /// editor. `null` for files that cannot be checked.
+    /// editor. `null` for files that cannot be checked. Nothing when the client asks because of a
+    /// `{` that opens a block.
     fn complete(&mut self, params: &lsp::CompletionParams) -> Option<lsp::CompletionResponse> {
         let at = self.check_at(&params.text_document_position)?;
+        let by_brace = params.context.as_ref().is_some_and(|context| {
+            context.trigger_kind == lsp::CompletionTriggerKind::TRIGGER_CHARACTER
+                && context.trigger_character.as_deref() == Some("{")
+        });
+        if by_brace && !emela_driver::brace_opens_names(&at.analysis, at.file, at.offset) {
+            return Some(lsp::CompletionResponse::Array(Vec::new()));
+        }
         let items = F::complete(&at.program, &at.analysis, at.file, at.offset)
             .iter()
             .enumerate()

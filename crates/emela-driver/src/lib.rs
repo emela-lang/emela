@@ -46,7 +46,7 @@ pub use emela_core::Module as CoreModule;
 pub use emela_resolve::OsFs;
 pub use frontend::{Lower, ParseOnly, Resolve, Typecheck};
 pub use ide::actions::{CodeAction, CodeActionKind};
-pub use ide::complete::{Completion, CompletionKind};
+pub use ide::complete::{Completion, CompletionKind, brace_opens_names};
 pub use ide::hints::{HintKind, InlayHint};
 pub use ide::hover::HoverInfo;
 pub use ide::links::{DocumentLink, document_links};

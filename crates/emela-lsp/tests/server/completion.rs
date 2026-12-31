@@ -3,6 +3,7 @@
 use emela_driver::Typecheck;
 use lsp_types as lsp;
 use lsp_types::request::{Completion, Request as _};
+use serde_json::json;
 
 use super::{Client, MAIN, NAV_MAIN, labels, nav_files};
 
@@ -13,7 +14,7 @@ fn completion_after_dot() {
         emela_lsp::capabilities()
             .completion_provider
             .and_then(|c| c.trigger_characters),
-        Some(vec![".".to_owned(), "@".to_owned()])
+        Some(vec![".".to_owned(), "@".to_owned(), "{".to_owned()])
     );
     // Operations of a capability. Same candidates with or without a partially typed name.
     let src = NAV_MAIN.replace("  log.info(Log.prefix(name))\n", "  log.\n  log.in\n");
@@ -74,6 +75,22 @@ fn completion_in_imports() {
         labels(&client.complete(MAIN, 0, 16).unwrap()),
         ["Shape", "area"]
     );
+    // Right after `{`, which triggers completion, with and without the closing brace.
+    for (version, line) in [(4, "import Shapes.{}"), (5, "import Shapes.{")] {
+        client.change(MAIN, version, &format!("{line}\n{NAV_MAIN}"));
+        assert_eq!(
+            labels(&client.complete(MAIN, 0, 15).unwrap()),
+            ["Shape", "area"],
+            "{line}"
+        );
+    }
+    // The same for a module of the bundled std.
+    for (version, line) in [(6, "import Std.Command.{}"), (7, "import Std.Command.{")] {
+        client.change(MAIN, version, &format!("{line}\n{NAV_MAIN}"));
+        let items = client.complete(MAIN, 0, 20).unwrap();
+        assert!(labels(&items).contains(&"Command"), "{line}: {items:?}");
+        assert!(!labels(&items).contains(&"greet"), "{line}: {items:?}");
+    }
     client.shutdown();
 }
 
@@ -963,6 +980,59 @@ fn main() {
   0
 }
 ";
+
+/// A typed `{` asks for completion. It is answered where the brace opens names, and with nothing
+/// where it opens a block; a request made by hand is answered in both (`[lsp.capabilities]`).
+#[test]
+fn completion_triggered_by_a_brace() {
+    let files = [("/app/Pome.toml", ""), (MAIN, CLAUSE_MAIN)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    client.open(MAIN, 1, CLAUSE_MAIN);
+    let typed = json!({ "triggerKind": 2, "triggerCharacter": "{" });
+    for (version, (line, expected)) in (2..).zip([
+        ("import Std.Command.{$}", Some("Command")),
+        ("import Std.Command.{$", Some("Command")),
+        ("fn f() -> () uses {$}", Some("Log")),
+        ("fn f() -> () uses {$", Some("Log")),
+        ("fn f(t: Tasks[Never, {$}]) -> ()", Some("Log")),
+        ("fn f(t: Tasks[Never, {$", Some("Log")),
+        ("fn f(p: Point) -> String { \"#{$}\" }", Some("p")),
+        ("fn f() uses {$}", Some("Log")),
+        ("fn f() -> Int fails E uses {$}", Some("Log")),
+        ("fn f() -> List[Int] uses {$}", Some("Log")),
+        ("fn f(g: fn() -> Int uses {$}) -> ()", Some("Log")),
+        // A variable named `uses` before a block.
+        ("fn f(uses: Bool) { if uses {$", None),
+        ("fn f(uses: Bool) { if uses {$} }", None),
+        ("fn f(uses: Bool) { if !uses {$} }", None),
+        ("fn f(uses: Bool) { if True && uses {$} }", None),
+        ("fn f(uses: Bool) { match uses {$} }", None),
+        ("fn f() -> Int {$}", None),
+        ("fn f() -> Int {$", None),
+        ("fn f() -> () uses { Log } {$}", None),
+        ("fn f(x: Bool) -> Int { if x {$} }", None),
+        ("fn f(x: Bool) -> Int { match x {$} }", None),
+        ("enum E {$}", None),
+        ("effect E {$}", None),
+        ("handler H: Log {$}", None),
+        ("fn f() -> String { \"{$\" }", None),
+        ("# a {$", None),
+    ]) {
+        let src = format!("{}\n{CLAUSE_MAIN}", line.replacen('$', "", 1));
+        let column = u32::try_from(line.find('$').unwrap()).unwrap();
+        client.change(MAIN, version, &src);
+        let items = client.complete_with(MAIN, 0, column, &typed).unwrap();
+        match expected {
+            Some(name) => assert!(labels(&items).contains(&name), "{line}: {items:?}"),
+            None => assert!(items.is_empty(), "{line}: {items:?}"),
+        }
+    }
+    let src = format!("fn f() -> Int {{}}\n{CLAUSE_MAIN}");
+    client.change(MAIN, 100, &src);
+    let items = client.complete(MAIN, 0, 15).unwrap();
+    assert!(labels(&items).contains(&"match"), "{items:?}");
+    client.shutdown();
+}
 
 /// In clauses and types, only the names of one kind (`[lsp.completion]`). `$` in a line marks
 /// the cursor; an indented line goes before the last expression of main, and any other line is

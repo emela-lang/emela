@@ -328,11 +328,24 @@ impl Client {
         line: u32,
         character: u32,
     ) -> Option<Vec<(String, lsp::CompletionItemKind, Option<String>)>> {
+        // `CompletionTriggerKind::Invoked`.
+        self.complete_with(path, line, character, &json!({ "triggerKind": 1 }))
+    }
+
+    /// Like [`Self::complete`], with the `context` of the request.
+    fn complete_with(
+        &mut self,
+        path: &str,
+        line: u32,
+        character: u32,
+        context: &serde_json::Value,
+    ) -> Option<Vec<(String, lsp::CompletionItemKind, Option<String>)>> {
         let id = self.request(
             Completion::METHOD,
             json!({
                 "textDocument": { "uri": uri(path) },
                 "position": { "line": line, "character": character },
+                "context": context,
             }),
         );
         let result: Option<lsp::CompletionResponse> =
