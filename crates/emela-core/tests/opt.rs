@@ -320,7 +320,9 @@ fn at(b: Bytes, i: Int) -> Int {
 
 fn main() {
   b = Bytes.encode_utf8(\"ab\")
-  dbg((total(b, 0, 0), any(b, 1), at(b, 2)))
+  dbg(total(b, 0, 0))
+  dbg(any(b, 1))
+  dbg(at(b, 2))
 }
 ",
     )];
@@ -387,7 +389,9 @@ fn chosen(b: Bytes) -> Int fails Bad {
 
 fn main() {
   b = Bytes.encode_utf8(\"ab\")
-  dbg((guarded(b), literal(b), or(Bytes.get(b, 0), 2)))
+  dbg(guarded(b))
+  dbg(literal(b))
+  dbg(or(Bytes.get(b, 0), 2))
   dbg(chosen(b) escape { Bad -> 3 })
 }
 ",
@@ -670,7 +674,9 @@ fn bound_or(b: Bytes, i: Int, d: Int) -> Int {
 
 fn main() {
   b = Bytes.encode_utf8(\"ab\")
-  dbg((bound_match(b, 1), bound_match(b, 2), bound_or(b, 2, -1)))
+  dbg(bound_match(b, 1))
+  dbg(bound_match(b, 2))
+  dbg(bound_or(b, 2, -1))
 }
 ",
     )];

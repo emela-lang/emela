@@ -575,7 +575,7 @@ The mutable state of `[effect.state]`. The handler State is built in.
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
 | `State` (effect) | `effect State[S] { fn get() -> S; fn set(value: S) -> (); fn update(f: fn(S) -> S) -> () }` | Emela | Reads and writes a state of type `S` |
-| `State` (handler) | `@intrinsic handler State[S](initial: S): State[S]` | intrinsic | Opens a state whose initial value is `initial`. Its release does nothing |
+| `State` (handler) | `@intrinsic dyn handler State[S](initial: S) -> State[S]` | intrinsic | Opens a state whose initial value is `initial`. Its release does nothing |
 
 ```emel
 import Std.State.{State}
@@ -754,8 +754,8 @@ Concurrency (`[task]`). Used with `import Std.Task.{Tasks}`.
 | `Task` | `@intrinsic type Task[A] uses Tasks` | intrinsic | A task started in a group. A capability-bound type of Tasks: cannot leave the with of the group (`[task.group]`) |
 | `Tasks` (effect) | `@intrinsic effect Tasks[E, R] { fn start[A](f: fn() -> A fails E uses { R }) -> Task[A]; suspend fn join[A](task: Task[A]) -> A }` | built-in | The capability to start tasks whose results are awaited, and to wait for them. Only the handler `Tasks` provides it |
 | `Spawn` | `@intrinsic effect Spawn[E, R] { fn start(f: fn() -> () fails E uses { R }) -> () }` | built-in | The capability to start tasks whose results are not awaited. Only `Background` provides it |
-| `Tasks` (handler) | `@intrinsic handler Tasks[E, R]: Tasks[E, R]` | intrinsic | When the body ends, interrupts the tasks left and waits until they have unwound. A failure of a task interrupts its siblings and fails the with |
-| `Background` | `@intrinsic handler Background[E, R]: Spawn[E, R]`, `init(on_failure: fn(Cause[E]) -> () uses { R })` | intrinsic | When the body ends, waits until the tasks have ended. It does not close, so a start on it is never a defect. A failure of a task goes to `on_failure` (`[task.background]`) |
+| `Tasks` (handler) | `@intrinsic dyn handler Tasks[E, R]() -> Tasks[E, R]` | intrinsic | When the body ends, interrupts the tasks left and waits until they have unwound. A failure of a task interrupts its siblings and fails the with |
+| `Background` | `@intrinsic dyn handler Background[E, R](on_failure: fn(Cause[E]) -> () uses { R }) -> Spawn[E, R]` | intrinsic | When the body ends, waits until the tasks have ended. It does not close, so a start on it is never a defect. A failure of a task goes to `on_failure` (`[task.background]`) |
 | `join` | `join[A](task: Task[A]) -> A` | intrinsic | Waits for the task to finish and returns its value |
 | `all` | `all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { R }` | Emela | Runs all of them concurrently and collects the results in the original order |
 | `race` | `race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { R }` | Emela | Takes the first one to finish, a value or a failure, and interrupts the rest |
@@ -793,9 +793,9 @@ Used with `import Std.Semaphore.{Semaphore}` (`[task.semaphore]`).
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Semaphore` (effect) | `@intrinsic effect Semaphore { suspend handler Permits(n: Int): Permit; handler TryPermits(n: Int): Permit fails NoPermits; fn available() -> Int }` | built-in | A fixed number of permits. `available` is the number of free permits |
+| `Semaphore` (effect) | `@intrinsic effect Semaphore { suspend dyn handler Permits(n: Int) -> Permit; dyn handler TryPermits(n: Int) -> Permit fails NoPermits; fn available() -> Int }` | built-in | A fixed number of permits. `available` is the number of free permits |
 | `Permit` | `@intrinsic effect Permit { fn count() -> Int }` | built-in | Permits held. `count` is how many |
-| `Semaphore` (handler) | `@intrinsic handler Semaphore(permits: Int): Semaphore` | intrinsic | Makes a semaphore with that many permits |
+| `Semaphore` (handler) | `@intrinsic dyn handler Semaphore(permits: Int) -> Semaphore` | intrinsic | Makes a semaphore with that many permits |
 | `NoPermits` | `error NoPermits` | Emela | TryPermits could not take the permits without waiting |
 | `with_permit` | `with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A fails E uses { R }` | Emela | `with_permits(s, 1, f)` |
 | `with_permits` | `with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A fails E uses { R }` | Emela | Opens Permits of n, runs `f` in it, and gives them back however `f` ends |
@@ -809,7 +809,7 @@ Used with `import Std.Queue.{Queue}` (`[task.queue]`).
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
 | `Queue` (effect) | `@intrinsic effect Queue[A] { suspend fn offer(value: A) -> () fails QueueClosed; suspend fn take() -> A fails QueueClosed; fn try_offer(value: A) -> Bool; fn try_take() -> Option[A]; fn size() -> Int; fn close() -> (); fn is_closed() -> Bool }` | built-in | Values in order, up to a capacity |
-| `Queue` (handler) | `@intrinsic handler Queue[A](capacity: Int): Queue[A]` | intrinsic | Makes an empty queue. Its release does nothing |
+| `Queue` (handler) | `@intrinsic dyn handler Queue[A](capacity: Int) -> Queue[A]` | intrinsic | Makes an empty queue. Its release does nothing |
 | `QueueClosed` | `error QueueClosed` | Emela | The queue is closed (and, for `take`, empty) |
 
 ### Std.Deferred (removed) `[api.std.deferred]`
@@ -825,7 +825,7 @@ A generator is a computation that produces values one at a time: it stops where 
 | `Step` | `enum Step[Y, A] { Yielded(Y), Done(A) } derive Eq, Show` | Emela | What `next` returns: a value yielded, or the value of the body |
 | `Yield` | `@intrinsic effect Yield[Y, I] { suspend fn yield(value: Y) -> I }` | built-in | Stops with a Y and is given an I |
 | `Generator` (effect) | `@intrinsic effect Generator[Y, I, A, E] { suspend fn next(input: I) -> Step[Y, A] fails E }` | built-in | A generator. E is an error set |
-| `Generator` (handler) | `@intrinsic handler Generator[Y, I, A, E, R](body: fn(use Yield[Y, I], I) -> A fails E uses { R }): Generator[Y, I, A, E]` | intrinsic | Makes a generator from `body`. Its release closes it |
+| `Generator` (handler) | `@intrinsic dyn handler Generator[Y, I, A, E, R](body: fn(use Yield[Y, I], I) -> A fails E uses { R }) -> Generator[Y, I, A, E]` | intrinsic | Makes a generator from `body`. Its release closes it |
 
 ```emel
 fn count(out: use Yield[Int, ()], from: Int) -> () {

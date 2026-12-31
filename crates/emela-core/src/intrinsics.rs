@@ -177,6 +177,8 @@ pub enum Builtin {
     // Std.Bytes (`[api.std.bytes]`). The rest of the module is written in Emela over these.
     /// `Bytes.from_list`. `None` if an element is outside 0 to 255.
     BytesFromList,
+    /// `Bytes.from_array` (private): `Bytes.from_list` of the elements of an `Array[Int]`.
+    BytesFromArray,
     BytesToList,
     BytesSize,
     /// `Bytes.get(b, index)`. `None` if out of range or negative.
@@ -511,6 +513,7 @@ impl Builtin {
         Builtin::FloatRound,
         Builtin::FloatTruncate,
         Builtin::BytesFromList,
+        Builtin::BytesFromArray,
         Builtin::BytesToList,
         Builtin::BytesSize,
         Builtin::BytesGet,
@@ -637,6 +640,7 @@ impl Builtin {
             Builtin::FloatRound => info(F, "round", &[Float], Int),
             Builtin::FloatTruncate => info(F, "truncate", &[Float], Int),
             Builtin::BytesFromList => info(B, "from_list", &[List(&Int)], Option(&Bytes)),
+            Builtin::BytesFromArray => info(B, "from_array", &[Array(&Int)], Option(&Bytes)),
             Builtin::BytesToList => info(B, "to_list", &[Bytes], List(&Int)),
             Builtin::BytesSize => info(B, "size", &[Bytes], Int),
             Builtin::BytesGet => info(B, "get", &[Bytes, Int], Option(&Int)),

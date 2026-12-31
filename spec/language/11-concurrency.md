@@ -44,7 +44,7 @@ pub type Task[A] uses Tasks
 
 ## Provides Tasks. Its release interrupts the tasks left and waits until they have unwound
 @intrinsic
-pub handler Tasks[E, R]: Tasks[E, R]
+pub dyn handler Tasks[E, R]() -> Tasks[E, R]
 
 @intrinsic
 pub fn join[A](task: Task[A]) -> A
@@ -106,9 +106,7 @@ pub effect Spawn[E, R] {
 
 ## Provides Spawn. Its release waits until the tasks have ended
 @intrinsic
-pub handler Background[E, R]: Spawn[E, R] {
-  init(on_failure: fn(Cause[E]) -> () uses { R })
-}
+pub dyn handler Background[E, R](on_failure: fn(Cause[E]) -> () uses { R }) -> Spawn[E, R]
 ```
 
 - Spawn is a built-in effect, and only `Task.Background` implements it (E4003). Its type arguments are treated as those of Tasks (11.2): a background is opened as a named item (E4109 without a name), and the type of its capability writes them (`use Spawn[E, R]`, E4008).
@@ -222,13 +220,13 @@ Parallel execution on multiple threads is outside the scope of the first version
 
 ## 11.8 Semaphore `[task.semaphore]`
 
-A Semaphore limits how many tasks run a piece of code at the same time. It has a fixed number of permits. Permits are resources opened with a handler member: its init takes them and its release gives them back.
+A Semaphore limits how many tasks run a piece of code at the same time. It has a fixed number of permits. Permits are resources opened with a handler member: opening it takes them and its release gives them back.
 
 ```emel
 @intrinsic
 pub effect Semaphore {
-  suspend handler Permits(n: Int): Permit
-  handler TryPermits(n: Int): Permit fails NoPermits
+  suspend dyn handler Permits(n: Int) -> Permit
+  dyn handler TryPermits(n: Int) -> Permit fails NoPermits
   fn available() -> Int
 }
 
@@ -238,7 +236,7 @@ pub effect Permit {
 }
 
 @intrinsic
-pub handler Semaphore(permits: Int): Semaphore
+pub dyn handler Semaphore(permits: Int) -> Semaphore
 
 pub error NoPermits
 
@@ -297,7 +295,7 @@ pub effect Queue[A] {
 }
 
 @intrinsic
-pub handler Queue[A](capacity: Int): Queue[A]
+pub dyn handler Queue[A](capacity: Int) -> Queue[A]
 
 pub error QueueClosed
 ```
