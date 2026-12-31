@@ -1112,6 +1112,7 @@ fn a_host_can_have_a_loop_of_its_own() {
 /// loop of the window goes on meanwhile, and so does that of a dialog that a callback opens in it.
 const NESTED_C: &str = r#"#include <poll.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "emela.h"
@@ -1138,7 +1139,7 @@ static void its_loop(em_task *task, void *ctx) {
   int turns = 0;
   bool more = false;
   printf("%s opens\n", name);
-  while (em_run_ready() && asked != name && now() < end) {
+  while (em_run_ready() && strcmp(asked, name) != 0 && now() < end) {
     em_wait waits[8];
     struct pollfd fds[8];
     int64_t ms;
@@ -1471,6 +1472,133 @@ completed with 7
 0 ready
 "
     );
+    assert_eq!(output.code, 0);
+}
+
+/// Tasks that another thread completes while the host goes on calling `em_run_ready`. Its `write`,
+/// which the runtime wakes the event loop with, is late on that thread, so that the completion is
+/// taken before.
+const WOKEN_C: &str = r#"#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "emela.h"
+
+static int64_t now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static atomic_int begun = 0, completed = 0;
+static bool left = false;
+
+static _Thread_local bool late = false;
+
+ssize_t write(int fd, const void *bytes, size_t len) {
+  if (late) nanosleep(&(struct timespec){0, 2000000}, NULL);
+  struct iovec all = {(void *)bytes, len};
+  return writev(fd, &all, 1);
+}
+
+static void *complete(void *task) {
+  late = true;
+  em_complete_unit(task);
+  atomic_fetch_add(&completed, 1);
+  return NULL;
+}
+
+void host_work(em_task *task) {
+  pthread_t thread;
+  atomic_fetch_add(&begun, 1);
+  pthread_create(&thread, NULL, complete, task);
+  pthread_detach(thread);
+}
+
+void host_leave(void) { left = true; }
+
+static bool woken(void) {
+  em_wait first;
+  int64_t ms;
+  if (em_waits(&first, 1, &ms) == 0) return false;
+  struct pollfd fd = {first.fd, POLLIN, 0};
+  return poll(&fd, 1, 0) > 0;
+}
+
+static void its_loop(em_task *task, void *ctx) {
+  (void)ctx;
+  int64_t end = now() + 20000;
+  int kept = 0;
+  while (em_run_ready() && !left && now() < end) {
+    /* No thread is about to wake the event loop, and none begins to in the next call. */
+    int before = atomic_load(&begun);
+    if (atomic_load(&completed) != before) continue;
+    if (em_run_ready() && atomic_load(&begun) == before && woken()) kept++;
+  }
+  printf("%d kept%s\n", kept, now() < end ? "" : ", too late");
+  fflush(stdout);
+  em_complete_unit(task);
+}
+
+void host_loop(em_task *task) { em_after(0, task, its_loop, NULL); }
+"#;
+
+const WOKEN_EMEL: &str = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Task.{Tasks}
+
+@external(c, "./host.c", "host_loop")
+suspend fn host_loop() -> ()
+
+@external(c, "./host.c", "host_work")
+suspend fn host_work() -> ()
+
+@external(c, "./host.c", "host_leave")
+fn host_leave() -> ()
+
+effect Host {
+  suspend fn run() -> ()
+  suspend fn work() -> ()
+  fn leave() -> ()
+}
+
+handler HostLoop: Host {
+  fn run() { host_loop() }
+  fn work() { host_work() }
+  fn leave() { host_leave() }
+}
+
+fn main() {
+  with SystemClock, HostLoop {
+    clock <- Clock
+    host <- Host
+    with tasks = Tasks() {
+      window = tasks.start(|| host.run())
+      loop next(n: 3) {
+        host.work()
+        clock.sleep(20)
+        if n > 1 { next(n - 1) }
+      }
+      host.leave()
+      window.join()
+    }
+  }
+}
+"##;
+
+/// `[ext.c-host]`: the first file descriptor of `em_waits` is readable when another thread completes
+/// a task, and `em_run_ready` ends that. Otherwise a host that waits for it would not wait.
+#[test]
+fn a_loop_of_the_host_is_woken_once() {
+    if !have_cc() {
+        return;
+    }
+    let output = run_with_host("host-woken", WOKEN_EMEL, WOKEN_C);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stdout), "0 kept\n");
     assert_eq!(output.code, 0);
 }
 

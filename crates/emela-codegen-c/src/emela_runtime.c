@@ -3300,11 +3300,17 @@ static bool em_loop_busy(void) {
   return any;
 }
 
-/* Delivers the completions from other threads, in the order they came. */
-static void em_loop_inbox(void) {
+/* Reads what `em_wake` wrote. The inbox is looked at after this, not before: a completion is in the
+ * inbox before its byte is written, so one that comes later leaves a byte. */
+static void em_woken(void) {
   char buf[64];
   while (read(em_wake_fds[0], buf, sizeof buf) > 0) {
   }
+}
+
+/* Delivers the completions from other threads, in the order they came. */
+static void em_loop_inbox(void) {
+  em_woken();
   pthread_mutex_lock(&em_inbox_lock);
   em_htask *head = em_inbox_head;
   em_twice *tw = em_inbox_twice;
@@ -3541,6 +3547,9 @@ bool em_run_ready(void) {
   em_host_turn = false;
   em_loop_now = em_now_ms();
   int64_t until = em_loop_now + EM_READY_MS;
+  /* The byte of a completion that an earlier turn took before it was written. No turn may come to
+   * read it, and the host would find the descriptor of `em_waits` readable until one does. */
+  em_woken();
   do {
     /* Turns that find nothing to do are most of them, and each would ask the system. */
     if (em_laters.len > 0) em_run_laters();
