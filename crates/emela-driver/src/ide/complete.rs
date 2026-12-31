@@ -191,6 +191,29 @@ pub(crate) fn complete(
     items
 }
 
+/// Whether a `{` just typed before `offset` opens a place for names: the names of an import, an
+/// effect set, or the interpolation of a string. Elsewhere it mostly opens a block, where a list
+/// shown unasked would take the Enter that starts the first line (`[lsp.capabilities]`).
+#[must_use]
+pub fn brace_opens_names(analysis: &Analysis, file: FileId, offset: TextSize) -> bool {
+    let Some(module) = module_of(analysis, file) else {
+        return false;
+    };
+    let text = analysis.sources[file].text();
+    let Some(before) = text.get(..usize::from(offset)) else {
+        return false;
+    };
+    let Some(head) = before.strip_suffix('{') else {
+        return false;
+    };
+    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    if head.ends_with('#') || line.trim_start().starts_with("import ") {
+        return true;
+    }
+    let tokens = Tokens::new(before, analysis.modules.syntax_features(module));
+    tokens.clause_before(tokens.kinds.len(), "uses") || matches!(tokens.slot(), Some(Slot::Effect))
+}
+
 /// Attributes a user can write (spec `[kw.annotation]`), offered after `@`.
 const ATTRIBUTES: &[&str] = &[
     "external",
