@@ -113,9 +113,9 @@ The T, E, and R of each expression are determined as follows. Unless stated othe
 | `loop f(x: a) { e }` (6.8) | The type of e. In e, x has the type of a, and a call to f has the type, E and R of the loop expression being inferred | Ea ∪ Ee | Ra ∪ Re |
 | `if c { a } else { b }` | The common type of a and b | Ec ∪ Ea ∪ Eb | Rc ∪ Ra ∪ Rb |
 | `e match { pi -> ei }` | The common type of the arms | Ee ∪ Egi ∪ Eei (gi are the guards of the arms) | Re ∪ Rgi ∪ Rei |
-| `e!` (Experimental `option-error-operators`) | `A` for `Option[A]` or `Result[A, F]`, `Never` for `Never` (otherwise, or if still an undetermined type variable after inference of the definition finishes, E3204) | Ee ∪ `{ Option.Missing }` / `{ F }` (unchanged for `Never`) | Re |
-| `e?T?` (Experimental `option-error-operators`) | `Result[A, T]`, where `T` names an error type (`[error.escape]`; otherwise E2106) | Ee ∖ `{ T }` (not removed from set variables) | Re |
-| `e?` (Experimental `option-error-operators`) | `Option[A]`, when `Option.Missing` is a concrete tag in Ee (`[error.escape]`; otherwise E3205) | Ee ∖ `{ Option.Missing }` | Re |
+| `e!` | `A` for `Option[A]` or `Result[A, F]`, `Never` for `Never` (otherwise, or if still an undetermined type variable after inference of the definition finishes, E3204) | Ee ∪ `{ Option.Missing }` / `{ F }` (unchanged for `Never`) | Re |
+| `e?T?` | `Result[A, T]`, where `T` names an error type (`[error.escape]`; otherwise E2106) | Ee ∖ `{ T }` (not removed from set variables) | Re |
+| `e?` | `Option[A]`, when `Option.Missing` is a concrete tag in Ee (`[error.escape]`; otherwise E3205) | Ee ∖ `{ Option.Missing }` | Re |
 
 - A call `f(a)` adds to R the elements of the R of f, with the set type parameter of each capability parameter replaced by the set of the corresponding argument.
 - An anonymous function and a local fn enclose the E and R of their bodies in their function types. They surface when the function is called. The R of the function is provided where the function is called, not where it is made. A reference to a local fn inside its own body has the type being inferred, and is not generalized.
