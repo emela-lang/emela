@@ -1047,6 +1047,53 @@ handler Disk: Files {
     assert_eq!(found, expected, "\n{}", found.join("\n"));
 }
 
+/// The help of W4004 is on one line, without the comments of the declaration.
+#[test]
+fn deprecated_member_on_several_lines() {
+    let src = "effect Reader { fn read() -> Int }
+effect Files {
+  handler Open(
+    # where it is
+    path: String, # absolute
+    size: Int,
+  ): Reader
+}
+";
+    let expected = [
+        "3:11 warning[W4004]: handler member `Open` with parentheses is deprecated",
+        "= help: write `dyn handler Open(path: String, size: Int) -> Reader`",
+    ];
+    assert_eq!(diagnostics("", "", src), expected);
+}
+
+/// The helps of W4005 and E4106 keep the label that a handler member is opened through
+/// (`[effect.label]`).
+#[test]
+fn deprecated_opening_through_a_label() {
+    let declarations = "effect Reader { fn read() -> Int }
+effect Files {
+  handler Plain(): Reader
+}
+effect Audit of Files
+";
+    let src = "handler One(r: use Reader): Reader {
+  init { Self(r: Audit.Plain()) }
+  fn read() { self.r.read() }
+}
+fn f() uses { Audit } {
+  r = Audit.Plain()
+  ()
+}
+";
+    let found = diagnostics("", declarations, src);
+    let found: Vec<_> = found.iter().filter(|l| l.contains("with x =")).collect();
+    let expected = [
+        "= help: open it in a `dyn handler`, around its `provide`: `with x = Audit.Plain(...) { provide { ... } }`",
+        "= help: open it as an item of `with`: `with x = Audit.Plain(...) { ... }`",
+    ];
+    assert_eq!(found, expected);
+}
+
 /// W4005 (`[effect.handler]`): a handler member opened as an expression in an init. A `dyn handler`
 /// member there is E4106, which does not offer the init.
 #[test]

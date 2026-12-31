@@ -1827,10 +1827,20 @@ fn attrs(f: &ast::FnDecl, attr: &str, module: ModuleId) -> Vec<ExternalAttr> {
         .collect()
 }
 
-/// The source of `node` on one line, for a help.
+/// The source of `node` on one line, for a help. A comment is left out: on one line, it would take
+/// the rest with it.
 fn one_line(node: &SyntaxNode) -> String {
-    let text = node.text().to_string();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut text = String::new();
+    for token in (node.descendants_with_tokens()).filter_map(|e| e.into_token()) {
+        text.push_str(if token.kind().is_trivia() {
+            " "
+        } else {
+            token.text()
+        });
+    }
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.replace("( ", "(").replace(" )", ")");
+    text.replace(",)", ")")
 }
 
 /// The effects of a handler or a handler member as written, joined by `+`.
