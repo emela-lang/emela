@@ -208,6 +208,165 @@ fn base64_char(n: Int) -> String {
   String.from_code_point(point).or("")
 }
 
+# Experimental (`float-bits`): IEEE 754 binary32 and binary64 values. Hidden unless the feature is
+# enabled.
+
+# The bytes from `b0`, the lowest, to `b3`.
+fn bits32(b0: Int, b1: Int, b2: Int, b3: Int) -> UInt {
+  low = Int.bit_or(b0, Int.shift_left(b1, 8))
+  high = Int.bit_or(Int.shift_left(b2, 16), Int.shift_left(b3, 24))
+  UInt.from_int_bits(Int.bit_or(low, high))
+}
+
+fn le32(b: Bytes, offset: Int) -> Option[UInt] {
+  (get(b, offset), get(b, offset + 1), get(b, offset + 2), get(b, offset + 3)) match {
+    (Some(b0), Some(b1), Some(b2), Some(b3)) -> Some(bits32(b0, b1, b2, b3))
+    _                                        -> None
+  }
+}
+
+fn be32(b: Bytes, offset: Int) -> Option[UInt] {
+  (get(b, offset), get(b, offset + 1), get(b, offset + 2), get(b, offset + 3)) match {
+    (Some(b0), Some(b1), Some(b2), Some(b3)) -> Some(bits32(b3, b2, b1, b0))
+    _                                        -> None
+  }
+}
+
+fn bits64(low: UInt, high: UInt) -> UInt64 {
+  UInt64.bit_or(UInt64.from_uint(low), UInt64.shift_left(UInt64.from_uint(high), 32))
+}
+
+fn byte_of32(bits: UInt, index: Int) -> Int {
+  UInt.to_int_bits(UInt.bit_and(UInt.shift_right(bits, index * 8), 255))
+}
+
+fn byte_of64(bits: UInt64, index: Int) -> Int {
+  Int64.to_int(UInt64.to_int64_bits(UInt64.bit_and(UInt64.shift_right(bits, index * 8), 255)))
+}
+
+# `bytes` are all from 0 to 255.
+fn from_bytes(bytes: List[Int]) -> Bytes {
+  from_list(bytes).or(empty())
+}
+
+# `offset + width` may be out of the range of Int, so it is not computed.
+fn room(b: Bytes, offset: Int, width: Int) -> Bool {
+  offset >= 0 && offset <= size(b) - width
+}
+
+# `b` with the bytes from `offset` replaced by `part`.
+fn replace_at(b: Bytes, offset: Int, part: Bytes) -> Option[Bytes] {
+  if room(b, offset, size(part)) {
+    Some(concat([slice(b, 0, offset), part, slice(b, offset + size(part), size(b))]))
+  } else {
+    None
+  }
+}
+
+## The binary32 value of the 4 bytes at `offset`, little-endian. `None` if fewer than 4 bytes remain.
+pub fn get_f32_le(b: Bytes, offset: Int) -> Option[Float] {
+  if room(b, offset, 4) { le32(b, offset).map(Float.from_f32_bits) } else { None }
+}
+
+## The binary32 value of the 4 bytes at `offset`, big-endian. `None` if fewer than 4 bytes remain.
+pub fn get_f32_be(b: Bytes, offset: Int) -> Option[Float] {
+  if room(b, offset, 4) { be32(b, offset).map(Float.from_f32_bits) } else { None }
+}
+
+## The binary64 value of the 8 bytes at `offset`, little-endian. `None` if fewer than 8 bytes remain.
+pub fn get_float_le(b: Bytes, offset: Int) -> Option[Float] {
+  if room(b, offset, 8) {
+    (le32(b, offset), le32(b, offset + 4)) match {
+      (Some(low), Some(high)) -> Some(Float.from_bits(bits64(low, high)))
+      _                       -> None
+    }
+  } else {
+    None
+  }
+}
+
+## The binary64 value of the 8 bytes at `offset`, big-endian. `None` if fewer than 8 bytes remain.
+pub fn get_float_be(b: Bytes, offset: Int) -> Option[Float] {
+  if room(b, offset, 8) {
+    (be32(b, offset), be32(b, offset + 4)) match {
+      (Some(high), Some(low)) -> Some(Float.from_bits(bits64(low, high)))
+      _                       -> None
+    }
+  } else {
+    None
+  }
+}
+
+## The 4 bytes of the binary32 value of `x`, little-endian.
+pub fn from_f32_le(x: Float) -> Bytes {
+  bits = Float.to_f32_bits(x)
+  from_bytes([byte_of32(bits, 0), byte_of32(bits, 1), byte_of32(bits, 2), byte_of32(bits, 3)])
+}
+
+## The 4 bytes of the binary32 value of `x`, big-endian.
+pub fn from_f32_be(x: Float) -> Bytes {
+  bits = Float.to_f32_bits(x)
+  from_bytes([byte_of32(bits, 3), byte_of32(bits, 2), byte_of32(bits, 1), byte_of32(bits, 0)])
+}
+
+## The 8 bytes of the binary64 value of `x`, little-endian.
+pub fn from_float_le(x: Float) -> Bytes {
+  bits = Float.to_bits(x)
+  from_bytes(
+    [
+      byte_of64(bits, 0),
+      byte_of64(bits, 1),
+      byte_of64(bits, 2),
+      byte_of64(bits, 3),
+      byte_of64(bits, 4),
+      byte_of64(bits, 5),
+      byte_of64(bits, 6),
+      byte_of64(bits, 7),
+    ],
+  )
+}
+
+## The 8 bytes of the binary64 value of `x`, big-endian.
+pub fn from_float_be(x: Float) -> Bytes {
+  bits = Float.to_bits(x)
+  from_bytes(
+    [
+      byte_of64(bits, 7),
+      byte_of64(bits, 6),
+      byte_of64(bits, 5),
+      byte_of64(bits, 4),
+      byte_of64(bits, 3),
+      byte_of64(bits, 2),
+      byte_of64(bits, 1),
+      byte_of64(bits, 0),
+    ],
+  )
+}
+
+## `b` with the 4 bytes at `offset` replaced by `from_f32_le(x)`. `None` if fewer than 4 bytes
+## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
+pub fn set_f32_le(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_f32_le(x))
+}
+
+## `b` with the 4 bytes at `offset` replaced by `from_f32_be(x)`. `None` if fewer than 4 bytes
+## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
+pub fn set_f32_be(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_f32_be(x))
+}
+
+## `b` with the 8 bytes at `offset` replaced by `from_float_le(x)`. `None` if fewer than 8 bytes
+## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
+pub fn set_float_le(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_float_le(x))
+}
+
+## `b` with the 8 bytes at `offset` replaced by `from_float_be(x)`. `None` if fewer than 8 bytes
+## remain. Copies the whole of `b`: to write many values, join their bytes with `concat`.
+pub fn set_float_be(b: Bytes, offset: Int, x: Float) -> Option[Bytes] {
+  replace_at(b, offset, from_float_be(x))
+}
+
 ## The inverse of `to_base64`. The padding is required. `None` for a length that is not a multiple
 ## of 4, misplaced padding, or any other character, including whitespace. Only what `to_base64`
 ## writes is read, so the bits of the last character that no byte uses must be zero (RFC 4648

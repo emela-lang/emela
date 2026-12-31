@@ -57,6 +57,15 @@ pub use emela_syntax::{DEFAULT_ARGUMENTS, DYN_HANDLER, ENSURE, SCOPED_WITH};
 /// 0.30: its name is still accepted, with W2304.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
+/// The experimental feature of the square root of `Float` (`[intro.experimental]`). The name is
+/// hidden from modules that do not enable it ([`experimental_feature`]).
+pub const FLOAT_MATH: &str = "float-math";
+
+/// The experimental feature of the IEEE bit patterns of `Float` and of binary32 and binary64
+/// values in `Std.Bytes` (`[intro.experimental]`). The names are hidden from modules that do
+/// not enable it ([`experimental_feature`]).
+pub const FLOAT_BITS: &str = "float-bits";
+
 /// The experimental feature that provides the definition `name` of the bundled core, if only one
 /// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
 /// `None` for the built-in Prelude. A module that does not enable the feature does not see it:
@@ -67,6 +76,30 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
         None => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == PRELUDE => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
+        Some([m]) if m == "Float" => &[
+            (FLOAT_MATH, &["sqrt"]),
+            (
+                FLOAT_BITS,
+                &["to_bits", "from_bits", "to_f32_bits", "from_f32_bits"],
+            ),
+        ],
+        Some([s, m]) if s == STD && m == "Bytes" => &[(
+            FLOAT_BITS,
+            &[
+                "get_f32_le",
+                "get_f32_be",
+                "get_float_le",
+                "get_float_be",
+                "from_f32_le",
+                "from_f32_be",
+                "from_float_le",
+                "from_float_be",
+                "set_f32_le",
+                "set_f32_be",
+                "set_float_le",
+                "set_float_be",
+            ],
+        )],
         _ => return None,
     };
     names

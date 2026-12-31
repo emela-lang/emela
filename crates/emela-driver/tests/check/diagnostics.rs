@@ -9,6 +9,7 @@ mod dyn_handler;
 mod effects;
 mod ensure;
 mod exports;
+mod float_features;
 mod generators;
 mod operators;
 mod project;

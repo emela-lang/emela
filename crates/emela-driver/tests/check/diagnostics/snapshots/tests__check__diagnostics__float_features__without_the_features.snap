@@ -1,0 +1,29 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/float_features.rs
+expression: "rendered(\"\",\nr#\"import Std.Bytes\n\nfn main() {\n  a = Float.sqrt(4.0)\n  b = Float.to_bits(1.0)\n  c = Bytes.get_f32_le(Bytes.empty(), 0)\n  ()\n}\n\"#)"
+---
+error[E2102]: module `Float` has no `sqrt`
+   ╭─[ src/main.emel:4:13 ]
+   │
+ 4 │   a = Float.sqrt(4.0)
+   │             ──┬─  
+   │               ╰─── 
+───╯
+
+error[E2102]: module `Float` has no `to_bits`
+   ╭─[ src/main.emel:5:13 ]
+   │
+ 5 │   b = Float.to_bits(1.0)
+   │             ───┬───  
+   │                ╰───── 
+───╯
+
+error[E2102]: module `Std.Bytes` has no `get_f32_le`
+   ╭─[ src/main.emel:6:13 ]
+   │
+ 6 │   c = Bytes.get_f32_le(Bytes.empty(), 0)
+   │             ─────┬────  
+   │                  ╰────── 
+───╯
+
+3 errors
