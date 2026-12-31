@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-31 (Two adjacent `?` are a syntax error)
+
+- `[grammar.expr]`, `[fmt.space]`, `[diag.list]`: Two `?` with nothing between them (`e?Boom??Late?`, `e??`) become a syntax error, E1118. Whitespace or a parenthesis separates them (`e?Boom? ?Late?`), and `emela fmt` writes one space there. This is decided before `option-error-operators` becomes stable, so that `??` stays free for a later operator. Adopted in the proposal `adjacent-question-marks` (emela-lang/spec#192).
+
 ## 2026-12-31 (Completion after an opening brace)
 
 - `[lsp.capabilities]`, `[lsp.completion]`: `{` becomes a completion trigger character of the language server, next to `.` and `@`. A request triggered by `{` returns candidates only where the brace opens the names of an import, an effect set or an interpolation, and nothing where it opens a block or a body. Adopted in the proposal `lsp-brace-trigger` (emela-lang/spec#191).
