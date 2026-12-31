@@ -2,6 +2,20 @@
 
 The version of the extension follows the version of the `emela` binary it was released with.
 
+## 0.30.0
+
+Released with `emela` 0.30.0. The features of 0.30.0 come from `emela lsp`. The syntax highlighting
+covers the new syntax:
+
+- `dyn handler`, `provide` and `scoped with`.
+- `fn name by e`, and `X by S` in the items of `with`.
+- `pure fn`, `loop`, `for` and `break`.
+- `where` as the guard of an arm.
+- The unsigned integer types `UInt8`, `UInt` and `UInt64`.
+- `ensure` and `instead`, of the experimental feature `ensure`.
+
+`finally`, `continue`, `null`, `nil` and `typeof`, which are reserved from 0.30, are marked as errors.
+
 ## 0.29.0
 
 Released with `emela` 0.29.0. The features of 0.29.0 come from `emela lsp`.
