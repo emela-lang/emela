@@ -10,9 +10,10 @@ for the directory that is packed into a release:
 
 The crates are those that Cargo builds into the package for the target. Where a crate
 offers a choice of licenses, the first one of `ACCEPTED` that it offers is taken. A crate under
-Apache-2.0 needs only the text of that license, which is the LICENSE of emela, and its own NOTICE
-or COPYRIGHT file. For the other crates, every license file of the crate is copied. A crate of this
-repository is listed when it has a license file for something it embeds, such as the Unicode data.
+Apache-2.0 needs only the text of that license, which is the LICENSE of emela, its own NOTICE or
+COPYRIGHT file, and the license files in its subdirectories, which are for code it includes. For the
+other crates, every license file of the crate is copied. The crates of this repository are not
+listed, but the license files of what they embed, such as the Unicode data, are copied.
 
 It fails for a crate that offers no license of `ACCEPTED`, and for one not under Apache-2.0 that has
 no license file. CI runs --check, so that such a crate is found before a release.
@@ -59,14 +60,20 @@ RULE = "=" * 80
 
 
 def choose(expression):
-    """The licenses to follow for an SPDX expression, or None when `ACCEPTED` does not cover it."""
+    """The licenses to follow for an SPDX expression, or None when `ACCEPTED` does not cover it or it
+    is malformed."""
     # Older crates write `MIT/Apache-2.0` for a choice.
     tokens = re.findall(r"[()]|[^\s()]+", expression.replace("/", " OR "))
+
+    def take(expected=None):
+        if not tokens or expected not in (None, tokens[0]):
+            raise ValueError(expression)
+        return tokens.pop(0)
 
     def either():
         best = both()
         while tokens and tokens[0] == "OR":
-            tokens.pop(0)
+            take()
             other = both()
             if other is not None and (best is None or rank(other) < rank(best)):
                 best = other
@@ -75,26 +82,30 @@ def choose(expression):
     def both():
         found = single()
         while tokens and tokens[0] == "AND":
-            tokens.pop(0)
+            take()
             other = single()
             found = None if found is None or other is None else found | other
         return found
 
     def single():
-        token = tokens.pop(0)
+        token = take()
         if token == "(":
             found = either()
-            tokens.pop(0)
+            take(")")
             return found
         if tokens and tokens[0] == "WITH":
-            tokens.pop(0)
-            token = f"{token} WITH {tokens.pop(0)}"
+            take()
+            token = f"{token} WITH {take()}"
         return {token} if token in ACCEPTED else None
 
     def rank(licenses):
-        return max(ACCEPTED.index(license) for license in licenses)
+        return max(ACCEPTED.index(license) for license in licenses), len(licenses)
 
-    return either()
+    try:
+        found = either()
+    except ValueError:
+        return None
+    return None if tokens else found
 
 
 def output(*command):
@@ -120,11 +131,13 @@ def linked(package, target):
 
 def license_files(directory):
     """The license files of a crate, with those of the code it includes in directories below."""
-    return sorted(
+    files = (
         path
         for path in directory.rglob("*")
         if LICENSE_FILE.match(path.name) and path.suffix not in SOURCE and path.is_file()
     )
+    # Paths compare without regard to case on Windows only.
+    return sorted(files, key=lambda path: path.relative_to(directory).as_posix())
 
 
 def collect(package, target):
@@ -140,7 +153,7 @@ def collect(package, target):
                 problems.append(f"{name}: no accepted license in {crate['license']!r}")
                 continue
             if licenses == {"Apache-2.0"}:
-                files = [f for f in files if NOTICE_FILE.match(f.name)]
+                files = [f for f in files if NOTICE_FILE.match(f.name) or f.parent != directory]
             elif not files:
                 problems.append(f"{name}: {crate['license']}, but the crate has no license file")
                 continue

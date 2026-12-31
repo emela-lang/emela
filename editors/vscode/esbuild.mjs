@@ -8,6 +8,10 @@ import * as esbuild from "esbuild";
 const production = process.argv.includes("--production");
 const watch = process.argv.includes("--watch");
 
+// The licenses that the packages in the bundle may be under. They ask for no more than the notice
+// that the plugin below writes; check that before adding one.
+const accepted = ["ISC", "MIT"];
+
 // Writes the licenses of the packages in the bundle, whose copyright notices have to be in every
 // copy of it, to out/THIRD-PARTY-LICENSES.txt.
 const licenses = {
@@ -24,14 +28,21 @@ const licenses = {
       const errors = [];
       for (const directory of [...packages].sort()) {
         const { name, version, license } = JSON.parse(readFileSync(`${directory}/package.json`, "utf8"));
-        const files = readdirSync(directory).filter((file) => /^(licen[cs]e|notice|thirdpartynotices)/i.test(file));
-        if (!files.some((file) => /^licen[cs]e/i.test(file))) {
+        const files = readdirSync(directory, { withFileTypes: true })
+          .filter((file) => file.isFile())
+          .map((file) => file.name)
+          .filter((file) => /^(licen[cs]e|copying|copyright|notice|third-?party-?notices)/i.test(file))
+          .sort();
+        if (!accepted.includes(license)) {
+          errors.push({ text: `${name} ${version} is under ${license}, which is not accepted` });
+        }
+        if (!files.some((file) => /^(licen[cs]e|copying)/i.test(file))) {
           errors.push({ text: `${name} ${version} has no license file` });
         }
         parts.push(`${"=".repeat(80)}\n${name} ${version} (${license})\n${"=".repeat(80)}`);
         for (const file of files) parts.push(readFileSync(`${directory}/${file}`, "utf8").replace(/\r\n/g, "\n").trim());
       }
-      writeFileSync("out/THIRD-PARTY-LICENSES.txt", `${parts.join("\n\n")}\n`);
+      if (errors.length === 0) writeFileSync("out/THIRD-PARTY-LICENSES.txt", `${parts.join("\n\n")}\n`);
       return { errors };
     });
   },

@@ -22,7 +22,8 @@ toolchain から `COPYRIGHT-RUST-LIBRARY.html` に写す。使ってよいライ
 並べてある。そこにあるものを 1 つも選べない crate や、Apache-2.0 を選べないのにライセンスのファイルが
 ない crate を足すと、CI の lint が落ちる。`ACCEPTED` に加えるのは、そのライセンスが求めることをこの表示で
 満たせるかを確かめてからにする。
-コンパイラに第三者のファイルを埋め込むときは、同じディレクトリに `LICENSE` を置けば、これにも入る。
+コンパイラに第三者のファイルを埋め込むときは、そのファイルを crate のディレクトリの中に置き、隣に
+`LICENSE` を置く。これも `THIRD-PARTY-LICENSES.txt` に入る。
 
 VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」を見る。
 
@@ -149,7 +150,9 @@ artifact に載る）、`editors/vscode/vX.Y.Z` タグの push で Marketplace �
 `/` があるので、`prerelease.yml`（`v*-*`）にも release-plz の `vX.Y.Z` にも当たらない。
 
 `out/extension.js` にまとめた npm のパッケージのライセンスは、`esbuild.mjs` がビルドのたびに
-`out/THIRD-PARTY-LICENSES.txt` に集め、`.vsix` に入れる。
+`out/THIRD-PARTY-LICENSES.txt` に集め、`.vsix` に入れる。使ってよいライセンスは `esbuild.mjs` の
+`accepted` に並べてあり、それ以外のパッケージや、ライセンスのファイルがないパッケージが入ると、
+ビルドが落ちる。
 
 ### セットアップ（初回のみ）
 
