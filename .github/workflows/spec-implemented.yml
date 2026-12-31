@@ -15,6 +15,10 @@ jobs:
       contains(github.event.issue.labels.*.name, 'implementation') &&
       github.event.issue.state_reason == 'completed'
     runs-on: ubuntu-latest
+    # Holds the key of emela-bot, and admits only main.
+    environment:
+      name: emela-bot
+      deployment: false
     permissions: {}
     steps:
       - name: Find the proposal

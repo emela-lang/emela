@@ -31,8 +31,10 @@ GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れな�
 2. App の設定画面で **Private key** を生成し（Generate a private key）、
    ダウンロードした `.pem` を控える。**App ID** もメモする。
 3. App をこのリポジトリに Install する（Install App）。
-4. このリポジトリに Secret を2つ登録する
-   （Settings → Secrets and variables → Actions → New repository secret）。
+4. environment `emela-bot` に Secret を2つ登録する
+   （Settings → Environments → emela-bot → Add environment secret）。この environment は
+   `main` だけを通すので、鍵を使えるのは `main` に入った workflow に限られる。リポジトリの
+   Secret には置かない（どのブランチの workflow からも読める）。
    - `APP_ID`: App ID
    - `APP_PRIVATE_KEY`: `.pem` の中身を `-----BEGIN` から `-----END` まで
      そのまま貼る。
