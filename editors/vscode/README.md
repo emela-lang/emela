@@ -2,7 +2,7 @@
 
 Language support for [Emela](https://github.com/emela-lang/emela): diagnostics,
 completion and the other requests of the `emela lsp` language server, plus syntax
-highlighting for `.emel` files.
+highlighting for `.emel` and `.emelx` files.
 
 Requires the `emela` binary. Install it with
 `curl -fsSL https://emela.dev/install.sh | sh` (see [Install](../../README.md#install)).

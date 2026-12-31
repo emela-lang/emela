@@ -27,7 +27,8 @@
           "Emela"
         ],
         "extensions": [
-          ".emel"
+          ".emel",
+          ".emelx"
         ],
         "configuration": "./language-configuration.json",
         "icon": {

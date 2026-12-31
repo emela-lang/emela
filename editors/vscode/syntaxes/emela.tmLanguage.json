@@ -13,6 +13,7 @@
         { "include": "#imports" },
         { "include": "#declarations" },
         { "include": "#with-items" },
+        { "include": "#markup" },
         { "include": "#keywords" },
         { "include": "#types" },
         { "include": "#functions" },
@@ -63,16 +64,17 @@
           "match": "\\\\.",
           "name": "invalid.illegal.escape.emela"
         },
-        {
-          "begin": "#\\{",
-          "end": "\\}",
-          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.emela" } },
-          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.emela" } },
-          "name": "meta.interpolation.emela",
-          "contentName": "source.emela.embedded",
-          "patterns": [{ "include": "#interpolation-code" }]
-        }
+        { "include": "#interpolation" }
       ]
+    },
+    "interpolation": {
+      "begin": "#\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.emela" } },
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.emela" } },
+      "name": "meta.interpolation.emela",
+      "contentName": "source.emela.embedded",
+      "patterns": [{ "include": "#interpolation-code" }]
     },
     "interpolation-code": {
       "comment": "Braces nest inside an interpolation, so `#{ {a} }` ends at the outer `}`.",
@@ -210,6 +212,68 @@
           }
         }
       ]
+    },
+    "markup": {
+      "comment": "Markup of `.emelx` files, `<p class=\"a\">#{x}</p>` ([grammar.markup]). `<` starts it in operand position only: after a bracket, a separator, an operator or a keyword, and not after the postfix `!`. At the start of a line, where `<b` can also go on with a comparison in brackets, what follows the name has to fit a tag.",
+      "patterns": [
+        {
+          "begin": "(?:^\\s*(?=<(?:>|[A-Za-z_][A-Za-z0-9_-]*\\s*(?:/?>|[A-Za-z_]|$)))|(?:(?<=[(\\[{,=:+\\-*/%<>|&])|(?<=!)(?<![A-Za-z0-9_)\\]}\"?]!)|(?<=\\bif|\\bmatch|\\bfail|\\bassert|\\bensure))\\s*(?=<[A-Za-z_>]))",
+          "end": "(?!\\G)",
+          "patterns": [{ "include": "#markup-element" }]
+        }
+      ]
+    },
+    "markup-element": {
+      "comment": "One element or fragment. It ends at `/>`, or behind the `>` of the closing tag, where #markup-children ends.",
+      "begin": "(<)(?:([A-Za-z_][A-Za-z0-9_-]*)|(?=>))",
+      "end": "(/>)|(?<=>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.emela" },
+        "2": { "name": "entity.name.tag.emela" }
+      },
+      "endCaptures": { "1": { "name": "punctuation.definition.tag.end.emela" } },
+      "name": "meta.markup.emela",
+      "patterns": [
+        { "include": "#markup-children" },
+        { "include": "#strings" },
+        { "include": "#markup-hole" },
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_-]*",
+          "name": "entity.other.attribute-name.emela"
+        },
+        { "match": "=", "name": "punctuation.separator.key-value.emela" }
+      ]
+    },
+    "markup-children": {
+      "comment": "From the `>` of the opening tag to the `>` of the closing tag, which may span lines. A `>` cannot be written in the text between them.",
+      "begin": ">",
+      "end": ">",
+      "beginCaptures": { "0": { "name": "punctuation.definition.tag.end.emela" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.tag.end.emela" } },
+      "patterns": [
+        {
+          "begin": "</",
+          "end": "(?=>)",
+          "beginCaptures": { "0": { "name": "punctuation.definition.tag.begin.emela" } },
+          "patterns": [
+            {
+              "match": "[A-Za-z_][A-Za-z0-9_-]*",
+              "name": "entity.name.tag.emela"
+            }
+          ]
+        },
+        { "include": "#markup-element" },
+        { "include": "#interpolation" },
+        { "include": "#markup-hole" }
+      ]
+    },
+    "markup-hole": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.emela" } },
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.emela" } },
+      "name": "meta.embedded.expression.emela",
+      "patterns": [{ "include": "#interpolation-code" }]
     },
     "keywords": {
       "patterns": [
