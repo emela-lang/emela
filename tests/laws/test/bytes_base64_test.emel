@@ -65,6 +65,11 @@ fn misplaced_padding_is_none() {
   assert Bytes.from_base64("Zg==Zg==") == None
   assert Bytes.from_base64("Zm8=Zm8=") == None
   assert Bytes.from_base64("Zg=a") == None
+  assert Bytes.from_base64("=") == None
+  assert Bytes.from_base64("==") == None
+  assert Bytes.from_base64("Z===") == None
+  assert Bytes.from_base64("====") == None
+  assert Bytes.from_base64("Zm9v====") == None
 }
 
 @test
@@ -75,8 +80,42 @@ fn any_other_character_is_none() {
   assert Bytes.from_base64("Zm9*") == None
 }
 
+# The neighbours of the ranges of the alphabet, in each place of a group.
+@test
+fn no_place_of_a_group_takes_another_character() {
+  bad = ["@", "[", "`", "{", "*", ",", "-", ".", ":", "_", " ", "\u{0}"]
+  assert bad.filter(|c| Bytes.from_base64("#{c}AAA") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("A#{c}AA") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("AA#{c}A") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("AAA#{c}") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("#{c}A==") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("A#{c}==") != None) == []
+  assert bad.filter(|c| Bytes.from_base64("AA#{c}=") != None) == []
+}
+
+# Of 2, 3 and 4 bytes in UTF-8.
+@test
+fn a_character_that_is_not_ascii_is_none() {
+  assert Bytes.from_base64("Zmé") == None
+  assert Bytes.from_base64("Z日") == None
+  assert Bytes.from_base64("🚀") == None
+  assert Bytes.from_base64("é==") == None
+}
+
 @test
 fn unused_bits_that_are_not_zero_are_none() {
   assert Bytes.from_base64("Zh==") == None
   assert Bytes.from_base64("Zm9=") == None
+}
+
+@test
+fn a_long_sequence_of_each_remainder_goes_and_comes_back() {
+  long = Bytes.from_list(List.range(0, 10000).map(|n| n * 7 % 256)).or(Bytes.empty())
+  List.each([9998, 9999, 10000], |n| {
+    b = Bytes.slice(long, 0, n)
+    base64 = Bytes.to_base64(b)
+    assert base64.byte_size() == (n + 2) / 3 * 4
+    assert Bytes.from_base64(base64) == Some(b)
+    assert Bytes.from_base64("*AAA#{base64}") == None
+  })
 }

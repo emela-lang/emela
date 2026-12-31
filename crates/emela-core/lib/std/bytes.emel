@@ -7,10 +7,15 @@
 # The intrinsics are the operations that need the representation: building from and reading out
 # the bytes, slicing, joining, and the step between text and bytes. The rest is written in Emela
 # over them, so it behaves the same on every target: the UTF-8 validation of `decode_utf8`
-# (Unicode 17.0, Table 3-7), the hexadecimal digits, and the impls. Loops are self tail calls
+# (Unicode 17.0, Table 3-7), hexadecimal and Base64, and the impls. Loops are self tail calls
 # (`[fn.loop]`), so long sequences do not use the stack.
+#
+# Hexadecimal and Base64 compute each element of the result from its position. The optimiser turns
+# `List.range(0, n) |> List.map(f) |> Array.from_list` into a loop that makes no list
+# (`range_map_array`), so an optimised conversion allocates a fixed number of objects.
 
 import Rootstock.Repr
+import Std.Array.{Array}
 
 ## An immutable sequence of bytes.
 @intrinsic
@@ -24,6 +29,10 @@ pub fn empty() -> Bytes {
 ## The bytes in the order of `xs`. `None` if an element is outside 0 to 255.
 @intrinsic
 pub fn from_list(xs: List[Int]) -> Option[Bytes]
+
+# `from_list` of the elements of `xs`.
+@intrinsic
+fn from_array(xs: Array[Int]) -> Option[Bytes]
 
 ## The bytes in order.
 @intrinsic
@@ -114,42 +123,65 @@ fn continues(b: Bytes, i: Int, low: Int, high: Int) -> Bool {
   }
 }
 
-## Two lowercase hexadecimal digits per byte, with no separator (`"89504e47"`).
-pub fn to_hex(b: Bytes) -> String {
-  b.to_list().map(|x| "#{hex_digit(x / 16)}#{hex_digit(x % 16)}").join("")
+# The byte at `i`, or -1 out of range.
+fn byte_at(b: Bytes, i: Int) -> Int {
+  get(b, i).or(-1)
 }
 
-fn hex_digit(n: Int) -> String {
-  String.from_code_point(if n < 10 { 0x30 + n } else { 0x61 + n - 10 }).or("")
+# The string of ASCII code points.
+fn ascii(codes: Array[Int]) -> String {
+  Repr.decode_valid_utf8(from_array(codes).or(empty()))
+}
+
+const MAX_HEX_BYTES: Int = 1073741823
+
+## Two lowercase hexadecimal digits per byte, with no separator (`"89504e47"`).
+pub fn to_hex(b: Bytes) -> String {
+  n = size(b)
+  if n > MAX_HEX_BYTES {
+    panic("Bytes.to_hex result exceeds maximum string size")
+  }
+  List.range(0, n * 2)
+    |> List.map(|i| {
+      x = byte_at(b, i / 2)
+      hex_digit(if i % 2 == 0 { x / 16 } else { x % 16 })
+    })
+    |> Array.from_list
+    |> ascii
+}
+
+fn hex_digit(n: Int) -> Int {
+  if n < 10 { 0x30 + n } else { 0x61 + n - 10 }
 }
 
 ## The inverse of `to_hex`. Accepts uppercase and lowercase digits. `None` for an odd number of
 ## digits or any other character, including whitespace.
 pub fn from_hex(s: String) -> Option[Bytes] {
-  from_hex_digits(s.code_points(), [])
-}
-
-# `acc` holds the bytes read so far, last first.
-fn from_hex_digits(digits: List[Int], acc: List[Int]) -> Option[Bytes] {
-  digits match {
-    [] -> from_list(acc.reverse())
-    [hi, lo, ..rest] -> (hex_value(hi), hex_value(lo)) match {
-      (Some(h), Some(l)) -> from_hex_digits(rest, [h * 16 + l, ..acc])
-      _                  -> None
-    }
-    _  -> None
+  digits = encode_utf8(s)
+  if size(digits) % 2 == 0 {
+    List.range(0, size(digits) / 2)
+      |> List.map(|i| {
+        hi = hex_value(byte_at(digits, i * 2))
+        lo = hex_value(byte_at(digits, i * 2 + 1))
+        if hi < 0 || lo < 0 { -1 } else { hi * 16 + lo }
+      })
+      |> Array.from_list
+      |> from_array
+  } else {
+    None
   }
 }
 
-fn hex_value(c: Int) -> Option[Int] {
+# The value of the digit `c`, or -1 if it is not one.
+fn hex_value(c: Int) -> Int {
   if c >= 0x30 && c <= 0x39 {
-    Some(c - 0x30)
+    c - 0x30
   } else if c >= 0x61 && c <= 0x66 {
-    Some(c - 0x61 + 10)
+    c - 0x61 + 10
   } else if c >= 0x41 && c <= 0x46 {
-    Some(c - 0x41 + 10)
+    c - 0x41 + 10
   } else {
-    None
+    -1
   }
 }
 
@@ -165,36 +197,36 @@ pub fn hex(s: String) -> Bytes {
 # Eq and Ord walk the bytes through `compare_from`, which takes the index and calls itself in tail
 # position.
 
+const BASE64_PAD: Int = 0x3D
+const MAX_BASE64_BYTES: Int = 1610612733
+
 ## Base64 in the standard alphabet (`A`-`Z`, `a`-`z`, `0`-`9`, `+`, `/`) of RFC 4648 section 4,
 ## padded with `=` to a multiple of 4 characters.
 pub fn to_base64(b: Bytes) -> String {
-  base64_groups(b.to_list(), []).reverse().join("")
-}
-
-# The groups of four characters of `xs`, three bytes at a time, the last one first after `acc`.
-fn base64_groups(xs: List[Int], acc: List[String]) -> List[String] {
-  xs match {
-    [a, b, c, ..rest] -> {
-      n = a * 0x10000 + b * 0x100 + c
-      group = base64_chars([n / 0x40000, n / 0x1000 % 64, n / 64 % 64, n % 64])
-      base64_groups(rest, [group, ..acc])
-    }
-    [a, b] -> {
-      n = a * 0x10000 + b * 0x100
-      ["#{base64_chars([n / 0x40000, n / 0x1000 % 64, n / 64 % 64])}=", ..acc]
-    }
-    [a] -> ["#{base64_chars([a / 4, a % 4 * 16])}==", ..acc]
-    []  -> acc
+  n = size(b)
+  if n > MAX_BASE64_BYTES {
+    panic("Bytes.to_base64 result exceeds maximum string size")
   }
-}
-
-fn base64_chars(values: List[Int]) -> String {
-  values.map(base64_char).join("")
+  groups = (n + 2) / 3
+  unpadded = n + groups
+  List.range(0, groups * 4)
+    |> List.map(|i| {
+      if i < unpadded {
+        # The 6 bits of character `i` are within the two bytes from `at`.
+        at = i - (i + 3) / 4
+        bits = byte_at(b, at) * 0x100 + get(b, at + 1).or(0)
+        base64_char(bits.shift_right(4 + (i + 3) % 4 * 2).bit_and(0x3F))
+      } else {
+        BASE64_PAD
+      }
+    })
+    |> Array.from_list
+    |> ascii
 }
 
 # The character of the 6-bit value `n`.
-fn base64_char(n: Int) -> String {
-  point = if n < 26 {
+fn base64_char(n: Int) -> Int {
+  if n < 26 {
     0x41 + n
   } else if n < 52 {
     0x61 + n - 26
@@ -205,7 +237,6 @@ fn base64_char(n: Int) -> String {
   } else {
     0x2F
   }
-  String.from_code_point(point).or("")
 }
 
 ## The inverse of `to_base64`. The padding is required. `None` for a length that is not a multiple
@@ -213,62 +244,55 @@ fn base64_char(n: Int) -> String {
 ## writes is read, so the bits of the last character that no byte uses must be zero (RFC 4648
 ## section 3.5).
 pub fn from_base64(s: String) -> Option[Bytes] {
-  base64_quads(s.code_points(), [])
-}
-
-const BASE64_PAD: Int = 0x3D
-
-# Reads `cs` four characters at a time. `acc` holds the bytes read so far, the last one first.
-fn base64_quads(cs: List[Int], acc: List[Int]) -> Option[Bytes] {
-  cs match {
-    [] -> from_list(acc.reverse())
-    [a, b, c, d, ..rest] -> (base64_value(a), base64_value(b)) match {
-      (Some(va), Some(vb)) -> if c == BASE64_PAD {
-        if d == BASE64_PAD && rest.is_empty() && vb % 16 == 0 {
-          from_list([va * 4 + vb / 16, ..acc].reverse())
+  chars = encode_utf8(s)
+  length = size(chars)
+  pads = if byte_at(chars, length - 1) != BASE64_PAD {
+    0
+  } else if byte_at(chars, length - 2) != BASE64_PAD {
+    1
+  } else {
+    2
+  }
+  last = base64_value(byte_at(chars, length - pads - 1))
+  unused = pads match {
+    0 -> 0
+    1 -> last % 4
+    _ -> last % 16
+  }
+  if length % 4 == 0 && unused == 0 {
+    List.range(0, length / 4 * 3 - pads)
+      |> List.map(|i| {
+        # The 8 bits of byte `i` are within the two characters from `at`.
+        at = i + i / 3
+        hi = base64_value(byte_at(chars, at))
+        lo = base64_value(byte_at(chars, at + 1))
+        if hi < 0 || lo < 0 {
+          -1
         } else {
-          None
+          (hi * 64 + lo).shift_right(4 - i % 3 * 2).bit_and(0xFF)
         }
-      } else {
-        base64_value(c) match {
-          None -> None
-          Some(vc) -> if d == BASE64_PAD {
-            if rest.is_empty() && vc % 4 == 0 {
-              from_list([vb % 16 * 16 + vc / 4, va * 4 + vb / 16, ..acc].reverse())
-            } else {
-              None
-            }
-          } else {
-            base64_value(d) match {
-              None -> None
-              Some(vd) -> base64_quads(
-                rest,
-                [vc % 4 * 64 + vd, vb % 16 * 16 + vc / 4, va * 4 + vb / 16, ..acc],
-              )
-            }
-          }
-        }
-      }
-      _ -> None
-    }
-    _  -> None
+      })
+      |> Array.from_list
+      |> from_array
+  } else {
+    None
   }
 }
 
-# The 6-bit value of the character `c`, or `None` if it is not in the standard alphabet.
-fn base64_value(c: Int) -> Option[Int] {
+# The 6-bit value of the character `c`, or -1 if it is not in the standard alphabet.
+fn base64_value(c: Int) -> Int {
   if c >= 0x41 && c <= 0x5A {
-    Some(c - 0x41)
+    c - 0x41
   } else if c >= 0x61 && c <= 0x7A {
-    Some(c - 0x61 + 26)
+    c - 0x61 + 26
   } else if c >= 0x30 && c <= 0x39 {
-    Some(c - 0x30 + 52)
+    c - 0x30 + 52
   } else if c == 0x2B {
-    Some(62)
+    62
   } else if c == 0x2F {
-    Some(63)
+    63
   } else {
-    None
+    -1
   }
 }
 

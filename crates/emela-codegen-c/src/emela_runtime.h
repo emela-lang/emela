@@ -479,6 +479,7 @@ em_ref em_string_ascii_lower(em_ref s);
 em_ref em_string_ascii_upper(em_ref s);
 /* A Bytes (`[api.std.bytes]`) is an EM_KIND_STRING object whose bytes need not be UTF-8. */
 em_ref em_bytes_from_list(em_ref xs);
+em_ref em_bytes_from_array(em_ref a);
 em_ref em_bytes_to_list(em_ref b);
 em_ref em_bytes_get(em_ref b, int32_t index);
 /* The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, index)`. */

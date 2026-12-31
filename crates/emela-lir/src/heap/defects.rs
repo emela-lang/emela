@@ -197,6 +197,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::ArraySlice
         | Builtin::ArrayConcat
         | Builtin::BytesFromList
+        | Builtin::BytesFromArray
         | Builtin::BytesToList
         | Builtin::BytesSize
         | Builtin::BytesGet
