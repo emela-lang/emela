@@ -3,8 +3,8 @@
 use super::{def_named, program, program_with_core, run};
 use emela_resolve::hir::{DefKind, ExprKind, Item, Program, PureForm, RefTarget, Res};
 use emela_resolve::{
-    Diagnostic, DiagnosticKind, MemoryFs, ModuleMap, ModuleName, NoBuiltins,
-    OPTION_ERROR_OPERATORS, collect_modules, resolve,
+    Diagnostic, DiagnosticKind, MemoryFs, ModuleMap, ModuleName, NoBuiltins, collect_modules,
+    resolve,
 };
 use la_arena::ArenaMap;
 use std::path::Path;

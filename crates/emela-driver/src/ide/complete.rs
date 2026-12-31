@@ -868,14 +868,10 @@ impl Context<'_> {
         self.modules(&imports(self.path, self.text), Some(&has_types))
     }
 
-    /// Definitions without a kind (impls and their functions, type parameters) are not offered,
-    /// nor are those of an experimental feature that the module does not enable
-    /// (`[intro.experimental]`). A constructor named like its type is offered as the type (they
-    /// merge later since the names match).
+    /// Definitions without a kind (impls and their functions, type parameters) are not offered.
+    /// A constructor named like its type is offered as the type (they merge later since the names
+    /// match).
     fn def_item(&self, def: DefId) -> Option<Completion> {
-        if self.hir().hides_experimental(self.module, def) {
-            return None;
-        }
         let data = &self.hir().defs[def];
         let kind = match data.kind {
             DefKind::Fn => CompletionKind::Fn,

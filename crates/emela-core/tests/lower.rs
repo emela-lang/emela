@@ -618,7 +618,7 @@ fn pure(n: Int) -> Int {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
-/// Experimental `option-error-operators` (`[error.escape]`): `e!` lowers to the match and `fail`
+/// `[error.escape]`: `e!` lowers to the match and `fail`
 /// it stands for (on an Option and a Result), and `e?` and `e?T?` to the escape: `?T?`
 /// catches the error by its constructor and builds `Err` from its fields.
 #[test]
@@ -626,7 +626,6 @@ fn postfix_divert_and_rejoin() {
     let m = lower_files(&[(
         "main.emel",
         "\
-# experimental: option-error-operators
 error Late(after: Int)
 
 fn late(n: Int) -> Int fails Late {

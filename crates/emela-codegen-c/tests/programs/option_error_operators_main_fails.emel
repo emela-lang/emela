@@ -1,4 +1,3 @@
-# experimental: option-error-operators
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
 pure fn print(s: String) -> ()

@@ -17,11 +17,6 @@ use crate::diagnostic::code;
 use crate::source::FileId;
 use crate::target::Target;
 
-/// The note of the diagnostics of the experimental feature `option-error-operators`
-/// (`[intro.experimental]`).
-pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
-    "experimental feature `option-error-operators`";
-
 /// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
 pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
 
@@ -1921,16 +1916,12 @@ impl Diagnostic {
                 Some(code::AUTO_TRAIT_IMPL),
                 format!("`{trait_name}` is determined automatically and cannot be implemented"),
             ),
-            TypeDiagnosticKind::DivertOperand { found } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Error,
-                    Some(code::DIVERT_OPERAND),
-                    format!("cannot apply `!` to value of type {}", show(found)),
-                )
-            }
+            TypeDiagnosticKind::DivertOperand { found } => (
+                Severity::Error,
+                Some(code::DIVERT_OPERAND),
+                format!("cannot apply `!` to value of type {}", show(found)),
+            ),
             TypeDiagnosticKind::RejoinNothing { errors } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 help = errors
                     .first()
                     .map(|e| format!("to convert `{e}` into `Result`, write `?{e}?`"));
@@ -1945,31 +1936,24 @@ impl Diagnostic {
                     format!("no error in `fails {set}` can be escaped with `?`"),
                 )
             }
-            TypeDiagnosticKind::RejoinUnraised { error } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Warning,
-                    Some(code::UNRAISED_ERROR),
-                    format!("error `{error}` is never raised here"),
-                )
-            }
-            TypeDiagnosticKind::ResultNotError { found } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
-                (
-                    Severity::Error,
-                    Some(code::NOT_AN_ERROR),
-                    format!(
-                        "expected an error type as the second type argument of `Result`, found {}",
-                        show(found)
-                    ),
-                )
-            }
+            TypeDiagnosticKind::RejoinUnraised { error } => (
+                Severity::Warning,
+                Some(code::UNRAISED_ERROR),
+                format!("error `{error}` is never raised here"),
+            ),
+            TypeDiagnosticKind::ResultNotError { found } => (
+                Severity::Error,
+                Some(code::NOT_AN_ERROR),
+                format!(
+                    "expected an error type as the second type argument of `Result`, found {}",
+                    show(found)
+                ),
+            ),
             TypeDiagnosticKind::PublicAbsence {
                 error,
                 decl,
                 returns,
             } => {
-                note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 help = Some(
                     if *returns {
                         "return `Option`, or turn it into a named error with `escape`"

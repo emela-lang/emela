@@ -547,7 +547,6 @@ impl<'a> Resolver<'a> {
             .flatten()
             .copied()
             .filter(|&d| target == from || self.program.defs[d].is_pub)
-            .filter(|&d| !self.program.hides_experimental(from, d))
             .collect()
     }
 
@@ -560,13 +559,12 @@ impl<'a> Resolver<'a> {
             .find(|&d| self.program.defs[d].name == name)
     }
 
-    /// The names of the variants of the enum `owner` that `from` sees, for a suggestion.
-    pub(crate) fn variant_names(&self, owner: DefId, from: ModuleId) -> Vec<SmolStr> {
+    /// The names of the variants of the enum `owner`, for a suggestion.
+    pub(crate) fn variant_names(&self, owner: DefId) -> Vec<SmolStr> {
         self.variants
             .get(&owner)
             .into_iter()
             .flatten()
-            .filter(|&&d| !self.program.hides_experimental(from, d))
             .map(|&d| self.program.defs[d].name.clone())
             .collect()
     }
@@ -891,8 +889,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .filter_map(|&ns| {
                 let entry = self.scopes[target].get(ns, &name)?;
-                (!entry.imported && !self.program.hides_experimental(module, entry.target))
-                    .then_some((ns, entry.target))
+                (!entry.imported).then_some((ns, entry.target))
             })
             .collect();
         // The variants of that name visible here stand for the constructor: one is imported,
@@ -921,7 +918,7 @@ impl<'a> Resolver<'a> {
         if found.is_empty() {
             let names = NAMESPACES
                 .iter()
-                .flat_map(|&ns| self.declared_names(target, ns, module));
+                .flat_map(|&ns| self.declared_names(target, ns));
             let suggestion = best_match(&name, names);
             self.error(
                 module,
@@ -965,16 +962,11 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The names in `ns` that `target` declares itself and `from` sees, for a suggestion.
-    fn declared_names(
-        &self,
-        target: ModuleId,
-        ns: Ns,
-        from: ModuleId,
-    ) -> impl Iterator<Item = &SmolStr> {
+    /// The names in `ns` that `target` declares itself, for a suggestion.
+    fn declared_names(&self, target: ModuleId, ns: Ns) -> impl Iterator<Item = &SmolStr> {
         self.scopes[target].names[ns as usize]
             .iter()
-            .filter(move |(_, e)| !e.imported && !self.program.hides_experimental(from, e.target))
+            .filter(|(_, e)| !e.imported)
             .map(|(n, _)| n)
     }
 
@@ -1013,9 +1005,7 @@ impl<'a> Resolver<'a> {
         let mut shadowing: Vec<(TextRange, SmolStr)> = Vec::new();
         for ns in NAMESPACES {
             for (name, entry) in &self.scopes[module].names[ns as usize] {
-                let shadows = self.prelude[ns as usize]
-                    .get(name)
-                    .is_some_and(|&def| !self.program.hides_experimental(module, def));
+                let shadows = self.prelude[ns as usize].contains_key(name);
                 if (shadows || name == EXTERNAL)
                     && let Some(range) = entry.range
                 {
@@ -1025,10 +1015,7 @@ impl<'a> Resolver<'a> {
         }
         // Every variant of that name, not only the one the constructor namespace keeps.
         for (name, variants) in &self.scopes[module].variants {
-            let shadows = self.prelude[Ns::Ctor as usize]
-                .get(name)
-                .is_some_and(|&def| !self.program.hides_experimental(module, def));
-            if shadows {
+            if self.prelude[Ns::Ctor as usize].contains_key(name) {
                 for &v in variants {
                     if let Some(span) = self.program.defs[v].span {
                         shadowing.push((span.range, name.clone()));
@@ -1053,12 +1040,7 @@ impl<'a> Resolver<'a> {
             .get(ns, name)
             .map(|e| e.target)
             .or_else(|| self.external_named(module, ns, name))
-            .or_else(|| {
-                self.prelude[ns as usize]
-                    .get(name)
-                    .copied()
-                    .filter(|&def| !self.program.hides_experimental(module, def))
-            })
+            .or_else(|| self.prelude[ns as usize].get(name).copied())
     }
 
     /// The External of `module` if `name` is `External` in the type namespace.
@@ -1081,16 +1063,11 @@ impl<'a> Resolver<'a> {
         traits
     }
 
-    /// "Did you mean" candidates: names in the module's namespaces, and those of the Prelude that
-    /// the module sees.
+    /// "Did you mean" candidates: names in the module's namespaces, and those of the Prelude.
     pub(crate) fn candidates(&self, module: ModuleId, ns: Ns) -> Vec<SmolStr> {
-        let prelude = self.prelude[ns as usize]
-            .iter()
-            .filter(|&(_, &def)| !self.program.hides_experimental(module, def))
-            .map(|(name, _)| name);
         self.scopes[module]
             .names(ns)
-            .chain(prelude)
+            .chain(self.prelude[ns as usize].keys())
             .cloned()
             .collect()
     }
@@ -1150,7 +1127,6 @@ impl<'a> Resolver<'a> {
                     self.prelude[Ns::Type as usize]
                         .get(name)
                         .copied()
-                        .filter(|&d| !self.program.hides_experimental(module, d))
                         .and_then(|d| match self.program.defs[d].kind {
                             DefKind::Trait => Some(DotLeft::Trait(d)),
                             // `Ordering.Less` (`[module.resolution]`).
@@ -1242,8 +1218,7 @@ impl<'a> Resolver<'a> {
                             .is_none()
                             .then(|| self.external_named(target, ns, name))
                             .flatten()
-                    })
-                    .filter(|&def| !self.program.hides_experimental(module, def));
+                    });
                 let module_name = self.modules[target].name.clone();
                 match found {
                     Some(def) => {
@@ -1265,7 +1240,7 @@ impl<'a> Resolver<'a> {
                         if self.variant_of_hidden_enum(module, &left, &owner, ns, name, range) {
                             return None;
                         }
-                        let suggestion = best_match(name, self.declared_names(target, ns, module));
+                        let suggestion = best_match(name, self.declared_names(target, ns));
                         self.error(
                             module,
                             range,
@@ -1347,10 +1322,7 @@ impl<'a> Resolver<'a> {
         else {
             return false;
         };
-        if self
-            .variant(owner, name)
-            .is_none_or(|v| self.program.hides_experimental(module, v))
-        {
+        if self.variant(owner, name).is_none() {
             return false;
         }
         // An enum not in the scope of the module is one of the Prelude.

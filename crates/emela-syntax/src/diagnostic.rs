@@ -134,6 +134,8 @@ pub enum DiagnosticCode {
     /// A `scoped with` as the last statement of its block, which has no body
     /// (`[fn.block]`).
     ScopedWithWithoutRest,
+    /// Two `?` with nothing between them, each a postfix `?` or a `?` of `?T?` (`[grammar.expr]`).
+    AdjacentQuestions,
     /// A character that cannot be written in the text of markup or in a tag (Experimental
     /// `markup`, `[grammar.markup]`).
     MarkupText,
@@ -203,6 +205,7 @@ impl DiagnosticCode {
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",
             Self::ScopedWithWithoutRest => "E1117",
+            Self::AdjacentQuestions => "E1118",
             Self::MarkupText => "E1501",
             Self::MarkupUnclosed => "E1502",
             Self::MarkupName => "E1503",

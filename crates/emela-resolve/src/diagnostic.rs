@@ -70,11 +70,10 @@ pub enum NotTail {
     LaterStatement,
     /// The target of an `escape`, whose arms can run after it.
     EscapeTarget,
-    /// The operand of postfix `!`, whose match runs after it (Experimental
-    /// `option-error-operators`).
+    /// The operand of postfix `!`, whose match runs after it.
     Divert,
     /// The operand of postfix `?` (`?T?` when `named`), inside the target of the escape it stands
-    /// for (Experimental `option-error-operators`).
+    /// for.
     Rejoin { named: bool },
     /// The body of a `with`, whether or not its handlers have a release.
     WithBody,
@@ -310,15 +309,11 @@ pub enum DiagnosticKind {
     ShadowedByTypeParam { name: SmolStr },
     /// A module definition or import hides a Prelude name of the same name (W2102).
     ShadowsPrelude { name: SmolStr },
-    /// Postfix `!` or `?` (`op`) in a module that does not enable the experimental feature
-    /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
-    /// operator, so the driver reports it as the end of a statement that was expected (E1109).
-    DisabledOperator { op: &'static str },
     /// `break` outside a `for` (`[fn.loop]`). `in_function`: a `for`
     /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
     BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
-    /// of another kind (E2106, Experimental `option-error-operators`, `[error.escape]`).
+    /// of another kind (E2106, `[error.escape]`).
     RejoinNotError { name: SmolStr, found: &'static str },
     /// An impl head that is not a type name with distinct type parameters (E3303, spec 10.2):
     /// `impl List[Int]: Show`, `impl Pair[A, A]: Eq`. `head` is the head as written.
@@ -630,9 +625,6 @@ impl fmt::Display for DiagnosticKind {
             }
             DiagnosticKind::ShadowsPrelude { name } => {
                 write!(f, "`{name}` shadows the prelude's `{name}`")
-            }
-            DiagnosticKind::DisabledOperator { op } => {
-                write!(f, "postfix `{op}` is an experimental operator")
             }
             DiagnosticKind::BreakOutsideFor { .. } => {
                 f.write_str("`break` is only allowed inside `for`")

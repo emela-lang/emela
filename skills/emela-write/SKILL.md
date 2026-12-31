@@ -47,7 +47,7 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `match x { A => 1, B => 2 }` | `x match {` then one arm per line, `A -> 1`, no commas, `}` |
 | `// comment`, `/// doc` | `# comment`, `## doc comment` (attached to the next declaration) |
 | `"a" + b`, `"a" ++ b` | `"a#{b}"` (interpolation, needs Show) or `String.concat` |
-| `try`/`catch`, `Result`, `?`, `.unwrap()` | `fail E(...)` to raise, `expr escape { E(_) -> fallback }` to handle. There is no Result type. See [errors](references/errors.md) |
+| `try`/`catch`, `Result`, `?`, `.unwrap()` | `fail E(...)` to raise, `expr escape { E(_) -> fallback }` to handle. Errors propagate without an operator. `Result` and postfix `?` and `!` (0.30 on) only convert between values and errors inside a function. See [errors](references/errors.md) |
 | `Store.get(k)` on an effect | `store <- Store` as a statement, then `store.get(k)`. See [effects](references/effects.md) |
 | `state <- State` | `state <- State[MyType]`: effect type arguments can't be omitted |
 | `@derive(Eq)`, `deriving` | `type T(a: Int) derive Eq` / `enum E { ... } derive Eq`. Derive only what is used: on a non-`pub` type an unused derive is W3301. `==` and `<` use Eq and Ord; `Show` is used by `"#{x}"` and `inspect`, not by `dbg` or a failed `assert` |
@@ -69,7 +69,7 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `uses { SystemConsole }` | `uses { Console }`: list effects, not handlers (E2106). The handler is chosen by `with` |
 | `a.cmp(b)`, `compare(a, b)` | `<`, `>`, `==` work on any `Ord`/`Eq` type, String included. For `List.sort_by(xs, f)`, `f` returns `Ordering`: `Ord.compare(a, b)`, `Less`, `Equal`, `Greater` |
 | `fn f(x: Int) -> Int { return x }` | The last expression is the result. There is no `return` |
-| `Exit`, `Encode`, `Map` without an import | The prelude is only: `Int Int64 Float Bool String Never List Option Ordering`, `True False Some None Less Equal Greater`, `Eq Ord Show`, `panic todo dbg inspect`. Import everything else. `UInt8`, `UInt` and `UInt64` are specified but not in emela 0.29.x |
+| `Exit`, `Encode`, `Map` without an import | The prelude is only: `Int Int64 Float Bool String Never List Option Ordering`, `True False Some None Less Equal Greater`, `Eq Ord Show`, `panic todo dbg inspect`, and from 0.30 on `Result` with `Ok` and `Err`. Import everything else. `UInt8`, `UInt` and `UInt64` are specified but not in emela 0.29.x |
 
 Other forms you will need:
 

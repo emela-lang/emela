@@ -1,0 +1,13 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered_with(\"[experimental]\\noption-error-operators = true\\n\",\n&[(\"app/src/main.emel\", src)])"
+---
+warning[W2304]: experimental feature `option-error-operators` is now stable and always on
+   ╭─[ Pome.toml:2:1 ]
+   │
+ 2 │ option-error-operators = true
+   │ ───────────┬──────────  
+   │            ╰──────────── 
+───╯
+
+1 warning

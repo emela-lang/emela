@@ -523,13 +523,10 @@ impl Lower<'_, '_> {
                     );
                     return None;
                 }
-                let found = self
-                    .r
-                    .variant(*e, name)
-                    .filter(|&v| !self.r.program.hides_experimental(self.module, v));
+                let found = self.r.variant(*e, name);
                 if found.is_none() {
                     let owner = self.r.def(*e).name.clone();
-                    let suggestion = best_match(name, &self.r.variant_names(*e, self.module));
+                    let suggestion = best_match(name, &self.r.variant_names(*e));
                     self.error(
                         range,
                         DiagnosticKind::UndefinedMember {

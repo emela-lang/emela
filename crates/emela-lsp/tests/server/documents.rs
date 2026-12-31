@@ -167,45 +167,31 @@ fn reports_an_unknown_experimental_feature() {
     client.shutdown();
 }
 
-/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` and the
-/// ensure statement as the commands do: with the feature enabled in `[experimental]`, a program that uses
-/// them has no diagnostics; without it, each is E1109.
+/// `[lsp.project]`, `[intro.experimental]`: the server checks the ensure statement as the commands
+/// do: with the feature enabled in `[experimental]`, a program that uses it has no diagnostics;
+/// without it, it is E1109.
 #[test]
 fn checks_with_the_experimental_features_of_the_project() {
-    let cases: [(&str, &str, &[&str]); 2] = [
-        (
-            "option-error-operators",
-            "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n",
-            &["E1109", "E1109"],
-        ),
-        (
-            "ensure",
-            "fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n",
-            &["E1109"],
-        ),
+    let program = "fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n";
+    // On disk, a broken program, so that opening the good one publishes again.
+    let enabled = [
+        ("/app/Pome.toml", "[experimental]\nensure = true\n"),
+        ("/app/src/main.emel", "const X = \"\\q\"\n"),
     ];
-    for (feature, program, without) in cases {
-        // On disk, a broken program, so that opening the good one publishes again.
-        let manifest = format!("[experimental]\n{feature} = true\n");
-        let enabled = [
-            ("/app/Pome.toml", manifest.as_str()),
-            ("/app/src/main.emel", "const X = \"\\q\"\n"),
-        ];
-        let client = Client::initialize(&enabled, Some("/app"), Typecheck::default);
-        assert_eq!(codes(&client.diagnostics()), ["E1007"]);
-        client.open("/app/src/main.emel", 1, program);
-        let published = client.diagnostics();
-        assert_eq!(published.uri, uri("/app/src/main.emel"));
-        assert_eq!(codes(&published), Vec::<String>::new(), "{feature}");
-        client.shutdown();
+    let client = Client::initialize(&enabled, Some("/app"), Typecheck::default);
+    assert_eq!(codes(&client.diagnostics()), ["E1007"]);
+    client.open("/app/src/main.emel", 1, program);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/src/main.emel"));
+    assert_eq!(codes(&published), Vec::<String>::new());
+    client.shutdown();
 
-        let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)];
-        let client = Client::initialize(&disabled, Some("/app"), Typecheck::default);
-        let published = client.diagnostics();
-        assert_eq!(published.uri, uri("/app/src/main.emel"));
-        assert_eq!(codes(&published), without, "{feature}");
-        client.shutdown();
-    }
+    let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)];
+    let client = Client::initialize(&disabled, Some("/app"), Typecheck::default);
+    let published = client.diagnostics();
+    assert_eq!(published.uri, uri("/app/src/main.emel"));
+    assert_eq!(codes(&published), ["E1109"]);
+    client.shutdown();
 }
 
 #[test]

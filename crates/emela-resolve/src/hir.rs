@@ -434,13 +434,12 @@ pub enum ExprKind {
         arms: Vec<Arm>,
     },
     Fail(ExprId),
-    /// `e!`, the divert operator (Experimental `option-error-operators`, `[error.escape]`): a
-    /// match on the value of `e`, an Option or a Result, that fails on its absence.
+    /// `e!`, the divert operator (`[error.escape]`): a match on the value of `e`, an Option or
+    /// a Result, that fails on its absence.
     Divert(ExprId),
-    /// `e?` and `e?T?`, the rejoin operator (Experimental `option-error-operators`,
-    /// `[error.escape]`): an escape around `e` that catches one error. `error` is the `T` of
-    /// `e?T?` with where it is written, `Res::Err` when it names no error type (E2106); `None`
-    /// for `e?`.
+    /// `e?` and `e?T?`, the rejoin operator (`[error.escape]`): an escape around `e` that
+    /// catches one error. `error` is the `T` of `e?T?` with where it is written, `Res::Err` when
+    /// it names no error type (E2106); `None` for `e?`.
     Rejoin {
         expr: ExprId,
         error: Option<(Res, Span)>,
@@ -1193,32 +1192,6 @@ impl Program {
             .any(|e| e.module == span.module && e.range.contains_range(span.range))
     }
 
-    /// Whether `def` is a definition of the bundled core that only an experimental feature
-    /// provides, and `module` does not see that feature (`[intro.experimental]`,
-    /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:
-    /// name resolution, the lookup of a method call (`[type.rules]`) and completion skip it.
-    pub fn hides_experimental(&self, module: ModuleId, def: DefId) -> bool {
-        let data = &self.defs[def];
-        let feature = match data.module {
-            DefModule::Prelude => crate::experimental_feature(None, &data.name),
-            DefModule::Source(owner) => self
-                .modules
-                .get(owner)
-                .filter(|owner| owner.is_core)
-                .and_then(|owner| {
-                    crate::experimental_feature(Some(owner.name.segments()), &data.name)
-                }),
-            _ => None,
-        };
-        feature.is_some_and(|feature| self.lacks_feature(module, feature))
-    }
-
-    fn lacks_feature(&self, module: ModuleId, feature: &str) -> bool {
-        self.modules
-            .get(module)
-            .is_some_and(|items| !items.sees_feature(feature))
-    }
-
     /// The built-in handler with the name of `effect`, if it has one (`[module.resolution]`).
     pub fn twin_handler(&self, effect: DefId) -> Option<DefId> {
         self.twin_handlers.get(effect).copied()
@@ -1307,7 +1280,7 @@ impl Program {
     }
 
     /// `Option.Missing`, the error that postfix `!` raises on `None` and that postfix `?`
-    /// catches (Experimental `option-error-operators`, `[error.escape]`).
+    /// catches (`[error.escape]`).
     pub fn option_missing(&self) -> Option<DefId> {
         self.core_def("Option", "Missing")
     }

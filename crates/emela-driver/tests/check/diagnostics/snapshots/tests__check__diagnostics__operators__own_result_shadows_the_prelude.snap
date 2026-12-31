@@ -1,0 +1,53 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered_with(\"\",\n&[(\"app/src/outcome.emel\",\nr#\"pub enum Result[A, E] {\n  Ok(A)\n  Err(E)\n  Pending\n}\n\npub fn or_zero(r: Result[Int, String]) -> Int {\n  r match {\n    Ok(v)   -> v\n    Err(_)  -> 0\n    Pending -> 1\n  }\n}\n\"#),\n(\"app/src/main.emel\",\nr#\"import Outcome.{Result, Ok, Err}\n\nfn parse(s: String) -> Result[Int, String] {\n  if s == \"1\" { Ok(1) } else { Err(\"not one\") }\n}\n\nfn main() {\n  n: Int = Outcome.or_zero(parse(\"1\"))\n  dbg(n)\n  ()\n}\n\"#),])"
+---
+warning[W2102]: `Result` shadows the prelude's `Result`
+   ╭─[ src/main.emel:1:17 ]
+   │
+ 1 │ import Outcome.{Result, Ok, Err}
+   │                 ───┬──  
+   │                    ╰──── 
+───╯
+
+warning[W2102]: `Ok` shadows the prelude's `Ok`
+   ╭─[ src/main.emel:1:25 ]
+   │
+ 1 │ import Outcome.{Result, Ok, Err}
+   │                         ─┬  
+   │                          ╰── 
+───╯
+
+warning[W2102]: `Err` shadows the prelude's `Err`
+   ╭─[ src/main.emel:1:29 ]
+   │
+ 1 │ import Outcome.{Result, Ok, Err}
+   │                             ─┬─  
+   │                              ╰─── 
+───╯
+
+warning[W2102]: `Result` shadows the prelude's `Result`
+   ╭─[ src/outcome.emel:1:10 ]
+   │
+ 1 │ pub enum Result[A, E] {
+   │          ───┬──  
+   │             ╰──── 
+───╯
+
+warning[W2102]: `Ok` shadows the prelude's `Ok`
+   ╭─[ src/outcome.emel:2:3 ]
+   │
+ 2 │   Ok(A)
+   │   ─┬  
+   │    ╰── 
+───╯
+
+warning[W2102]: `Err` shadows the prelude's `Err`
+   ╭─[ src/outcome.emel:3:3 ]
+   │
+ 3 │   Err(E)
+   │   ─┬─  
+   │    ╰─── 
+───╯
+
+6 warnings

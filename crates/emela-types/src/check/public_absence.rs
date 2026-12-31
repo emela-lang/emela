@@ -1,13 +1,12 @@
-//! W3203 (Experimental `option-error-operators`, `[error.fails]`): `Option.Missing` in the E of a
-//! public declaration.
+//! W3203 (`[error.fails]`): `Option.Missing` in the E of a public declaration.
 //!
 //! Every postfix `!` on an Option raises the same `Option.Missing`, so a postfix `?` cannot tell
 //! one that its own `!` raised from one that a called function let through. The warning keeps it
 //! inside the module where `!` and `?` pass it: in the E of a `pub fn` (its fails clause, or the
 //! E inferred without one), and in the fails clauses of the functions of a `pub` trait and of the
-//! operations and handler members of a `pub` effect. A `pub dyn handler` (Experimental
-//! `dyn-handler`) is as a `pub fn`. The fails of the function types inside a
-//! signature are not looked at, and an error set type parameter is not a concrete tag.
+//! operations and handler members of a `pub` effect. A `pub dyn handler` is as a `pub fn`. The
+//! fails of the function types inside a signature are not looked at, and an error set type
+//! parameter is not a concrete tag.
 
 use emela_resolve::hir::{
     DefId, DefModule, ErrorSet, HandlerKind, Item, MemberKind, Program, Res, Span,
@@ -67,7 +66,7 @@ pub(crate) fn check(
         let Some(items) = program.modules.get(module) else {
             continue;
         };
-        if items.is_core || !items.sees_feature(emela_resolve::OPTION_ERROR_OPERATORS) {
+        if items.is_core {
             continue;
         }
         let parent_pub = || data.parent.is_some_and(|p| program.defs[p].is_pub);

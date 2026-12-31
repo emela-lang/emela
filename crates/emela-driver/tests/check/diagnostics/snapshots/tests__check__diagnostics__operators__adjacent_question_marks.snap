@@ -1,0 +1,14 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/operators.rs
+expression: "rendered(&src(\"risky(n)?Boom??Late?\"))"
+---
+error[E1118]: two `?` cannot be adjacent
+    ╭─[ src/main.emel:10:16 ]
+    │
+ 10 │   risky(n)?Boom??Late?
+    │                ─┬  
+    │                 ╰── 
+────╯
+   = help: write a space between them: `? ?`
+
+1 error

@@ -60,12 +60,11 @@ fn main() -> ExitCode {
 /// `string_graphemes` is skipped unless Node's ICU is Unicode 17.x: the JS target segments with
 /// the host's `Intl.Segmenter`, while WASM uses the vendored Unicode 17.0.0 tables (spec 18.1 #18).
 const PROGRAMS: &[(&str, &str)] = &[
-    // Experimental `option-error-operators`: postfix `!` is a match and `fail`, and `?` an
-    // `escape` (`[error.escape]`, `[dyn.order]`); `Result` and its functions and impls.
+    // Postfix `!` is a match and `fail`, and `?` an `escape` (`[error.escape]`, `[dyn.order]`);
+    // `Result` and its functions and impls.
     (
         "option_error_operators",
-        r##"# experimental: option-error-operators
-error Timeout derive Eq, Ord, Show
+        r##"error Timeout derive Eq, Ord, Show
 
 fn find(id: Int) -> Option[Int] {
   if id > 0 { Some(dbg(id * 10)) } else { None }

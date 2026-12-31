@@ -1,6 +1,6 @@
 # Errors, defects and exit codes
 
-Emela has two tools for errors: `fail` raises one, `escape` handles it. There is no try/catch and, in the stable language, no Result type or `?` (both exist only behind the experimental flag `option-error-operators`; don't enable it unless asked).
+Emela has two tools for errors: `fail` raises one, `escape` handles it. There is no try/catch. Errors propagate by themselves, without an operator. A function reports a failure with `fails`, not by returning a `Result`.
 
 ## Declaring and raising
 
@@ -27,6 +27,21 @@ fn find(id: Int) -> String fails NotFound {
 
 - From an `Option`: `opt |> Option.or_fail(NotFound(id:))`.
 - Parsing fails with the prelude error `ParseError(input:)`: `Int.parse(s)`.
+
+## Between values and errors: postfix `!`, `?` and `?T?`
+
+From emela 0.30 on. Use them inside a function, not in its public signature.
+
+| Written | Meaning |
+|---|---|
+| `opt!` | the value of `Some`; `None` fails with `Option.Missing` |
+| `res!` | the value of `Ok(v)`; `Err(e)` fails with `e` |
+| `expr?` | an `Option`: `None` if `expr` fails with `Option.Missing`, usually from a `!` inside it (`{ a! + b! }?`) |
+| `expr?ParseError?` | a `Result[A, ParseError]`; the other errors keep propagating |
+
+Two `?` cannot touch (E1118): write `e?A? ?B?`, not `e?A??B?`.
+
+A `pub fn` with `Option.Missing` in its errors is W3203: return `Option`, or fail with an error of its own.
 
 ## Handling: `escape` is postfix
 
