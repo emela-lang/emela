@@ -211,7 +211,14 @@ pub fn brace_opens_names(analysis: &Analysis, file: FileId, offset: TextSize) ->
         return true;
     }
     let tokens = Tokens::new(before, analysis.modules.syntax_features(module));
-    tokens.clause_before(tokens.kinds.len(), "uses") || matches!(tokens.slot(), Some(Slot::Effect))
+    // `if uses {` opens a block after a variable named `uses` (`[kw.contextual]`), which `slot` does
+    // not tell apart from the clause.
+    // In a comment the brace is no token.
+    let Some(open) = tokens.kinds.len().checked_sub(1) else {
+        return false;
+    };
+    (!tokens.word_before(open, "uses") || tokens.clause_before(open, "uses"))
+        && matches!(tokens.slot(), Some(Slot::Effect))
 }
 
 /// Attributes a user can write (spec `[kw.annotation]`), offered after `@`.

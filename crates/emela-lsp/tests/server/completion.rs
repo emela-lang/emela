@@ -997,6 +997,16 @@ fn completion_triggered_by_a_brace() {
         ("fn f(t: Tasks[Never, {$}]) -> ()", Some("Log")),
         ("fn f(t: Tasks[Never, {$", Some("Log")),
         ("fn f(p: Point) -> String { \"#{$}\" }", Some("p")),
+        ("fn f() uses {$}", Some("Log")),
+        ("fn f() -> Int fails E uses {$}", Some("Log")),
+        ("fn f() -> List[Int] uses {$}", Some("Log")),
+        ("fn f(g: fn() -> Int uses {$}) -> ()", Some("Log")),
+        // A variable named `uses` before a block.
+        ("fn f(uses: Bool) { if uses {$", None),
+        ("fn f(uses: Bool) { if uses {$} }", None),
+        ("fn f(uses: Bool) { if !uses {$} }", None),
+        ("fn f(uses: Bool) { if True && uses {$} }", None),
+        ("fn f(uses: Bool) { match uses {$} }", None),
         ("fn f() -> Int {$}", None),
         ("fn f() -> Int {$", None),
         ("fn f() -> () uses { Log } {$}", None),
@@ -1006,6 +1016,7 @@ fn completion_triggered_by_a_brace() {
         ("effect E {$}", None),
         ("handler H: Log {$}", None),
         ("fn f() -> String { \"{$\" }", None),
+        ("# a {$", None),
     ]) {
         let src = format!("{}\n{CLAUSE_MAIN}", line.replacen('$', "", 1));
         let column = u32::try_from(line.find('$').unwrap()).unwrap();
