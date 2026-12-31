@@ -930,6 +930,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
                 | DiagnosticKind::ExternalUsesNothing
+                | DiagnosticKind::MemberInInit { .. }
         )
     }
 }
