@@ -29,7 +29,7 @@
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
-use crate::ast::{AstNode, EffectDecl, EnsureStmt, HandlerDecl, MemberSig, Supply, TypeDecl};
+use crate::ast::{AstNode, EffectDecl, EnsureStmt, Supply, TypeDecl};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::lexer::classify_word;
 use crate::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken, Token};
@@ -47,16 +47,9 @@ pub(crate) fn validate(
         markup(root, features, &mut diagnostics);
     }
     // Few files have such a word, and the tree takes much longer to go through than the tokens.
-    let may_have_dyn_handler = |t: &Token| {
-        matches!(t.kind, HANDLER_KW | WITH_KW | LAYER_KW)
-            || (t.kind == LOWER_NAME && &src[t.range] == "provide")
-    };
-    if !features.dyn_handler && tokens.iter().any(may_have_dyn_handler) {
-        disabled_dyn_handler(root, &mut diagnostics);
-    }
     let may_have_scoped_with = |t: &Token| t.kind == LOWER_NAME && &src[t.range] == "scoped";
     if tokens.iter().any(may_have_scoped_with) {
-        scoped_withs(root, features, &mut diagnostics);
+        scoped_withs(root, &mut diagnostics);
     }
     if tokens.iter().any(|t| t.kind == EQ) {
         default_values(root, features, &mut diagnostics);
@@ -103,58 +96,14 @@ fn is_top_level_fn_param(param: &SyntaxNode) -> bool {
     })
 }
 
-/// What the grammar has only with the feature `dyn-handler` (`[effect.dyn-handler]`), in a module
-/// that does not enable it: E1109 at `dyn`, at `provide` and at a static `handler` member
-/// (`[diag.list]`). A member of a capability opened without parentheses is not a form of its own
-/// there: its `(` is missing (E1101).
-fn disabled_dyn_handler(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
-    let mut disabled = |range, what: &str| {
-        let message = format!("{what} is experimental");
-        error(out, range, DiagnosticCode::DisabledDynHandler, &message);
-    };
-    let mut without_args = Vec::new();
-    for node in root.descendants() {
-        match node.kind() {
-            DYN_MARK => disabled(node.text_range(), "`dyn handler`"),
-            PROVIDE_EXPR => {
-                if let Some(word) = node.first_token() {
-                    disabled(word.text_range(), "`provide`");
-                }
-            }
-            MEMBER_SIG if is_static_member(&node) => {
-                disabled(name_or(&node), "a static `handler` member");
-            }
-            HANDLER_DECL if is_static_member(&node) => {
-                disabled(name_or(&node), "a static `handler` member");
-            }
-            SUPPLY
-                if child_kind(&node, CAP_MEMBER).is_some()
-                    && child_kind(&node, ARG_LIST).is_none() =>
-            {
-                without_args.push(node.text_range().end());
-            }
-            _ => {}
-        }
-    }
-    for end in without_args {
-        let code = DiagnosticCode::ExpectedToken;
-        error(out, TextRange::empty(end), code, "expected `(`");
-    }
-}
-
-/// Each `scoped with` (Experimental `scoped-with`, `[fn.block]`): without the feature E1109 at
-/// `scoped` (`[diag.list]`), and not E1117; with it E1117 for one that is the last statement of
-/// its block, which has no body. Not for one without an item (E1101).
-fn scoped_withs(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagnostic>) {
+/// E1117 for each `scoped with` that is the last statement of its block, which has no body
+/// (`[fn.block]`). Not for one without an item (E1101).
+fn scoped_withs(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     for node in root.descendants().filter(|n| n.kind() == SCOPED_WITH) {
         let Some(scoped) = node.first_token() else {
             continue;
         };
-        if !features.scoped_with {
-            let code = DiagnosticCode::DisabledScopedWith;
-            let message = "`scoped with` is an experimental statement";
-            error(out, scoped.text_range(), code, message);
-        } else if node.next_sibling().is_none() && node.first_child().is_some() {
+        if node.next_sibling().is_none() && node.first_child().is_some() {
             out.push(Diagnostic {
                 range: scoped.text_range(),
                 code: DiagnosticCode::ScopedWithWithoutRest,
@@ -163,16 +112,6 @@ fn scoped_withs(root: &SyntaxNode, features: SyntaxFeatures, out: &mut Vec<Diagn
                 help: Some("write after it the statements that use what it opens".to_owned()),
             });
         }
-    }
-}
-
-/// Whether the declaration (MEMBER_SIG) or the implementation (HANDLER_DECL) is that of a static
-/// `handler` member.
-fn is_static_member(node: &SyntaxNode) -> bool {
-    if node.kind() == MEMBER_SIG {
-        MemberSig::cast(node.clone()).is_some_and(|m| m.is_static())
-    } else {
-        HandlerDecl::cast(node.clone()).is_some_and(|h| h.is_static_member())
     }
 }
 

@@ -198,8 +198,12 @@ pub const MISSING_PROVIDE: &str = "E4019";
 /// `[effect.dyn-handler]`: a second `release` in `provide`.
 pub const SECOND_RELEASE: &str = "E4020";
 /// `[effect.handler]`: an effect used by name in an operation of a static handler or in an inner
-/// handler, in a module that enables `dyn-handler`.
+/// handler.
 pub const HANDLER_USES_BY_NAME: &str = "W4003";
+/// `[effect.handler]`: a deprecated form of the declaration of a handler or a handler member.
+pub const DEPRECATED_HANDLER: &str = "W4004";
+/// `[effect.handler]`: a handler member opened as an expression in an init, which is deprecated.
+pub const MEMBER_IN_INIT: &str = "W4005";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";

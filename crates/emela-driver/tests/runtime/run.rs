@@ -400,7 +400,7 @@ fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf)
     let (analysis, output) = run(&fs, &input, frontend, &mut CoreJs, &options, |_, _| {});
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );

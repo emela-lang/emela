@@ -6,5 +6,5 @@ first: fn() -> Int uses { ReadFile }
 count: fn() -> Int uses { Slow }
 source: fn() -> Int uses { Source }
 `count()` SuspendingFnOp { op: "run", call: Fn { callee: Some("count"), effects: ["Slow"] } }
-`Slow.Open` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open" } }
-`Source by Slow.Open("a")` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open" } }
+`Slow.Open` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open", is_dyn: false } }
+`Source by Slow.Open("a")` SuspendingFnOp { op: "run", call: Member { effect: "Slow", member: "Open", is_dyn: false } }

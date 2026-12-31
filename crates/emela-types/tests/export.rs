@@ -2,9 +2,10 @@
 
 use crate::common;
 
+use crate::common::check_program_with;
 use common::resolve_main;
 use emela_resolve::hir::DefKind;
-use emela_types::{CheckOptions, DiagnosticKind, add_entry_exports, check_program_with};
+use emela_types::{CheckOptions, DiagnosticKind, add_entry_exports};
 
 fn diagnostics(src: &str) -> Vec<DiagnosticKind> {
     let (mut program, entry, _) = resolve_main(src);

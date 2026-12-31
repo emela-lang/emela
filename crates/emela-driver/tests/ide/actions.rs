@@ -22,7 +22,9 @@ fn checked_at(path: &str, text: &str, extra: &[(&str, &str)]) -> (Analysis, Type
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
-    let (analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    let (mut analysis, program) = check_with_all_std(&fs, &input, &mut Typecheck::default());
+    // Some programs keep the deprecated forms of a handler, which are accepted until 0.31.
+    (analysis.diagnostics).retain(|d| !matches!(d.code, Some("W4003" | "W4004" | "W4005")));
     let file = analysis.sources.file_id(Path::new(path)).unwrap();
     (analysis, program.unwrap(), file)
 }
@@ -1399,12 +1401,12 @@ fn missing_handler_operations_are_stubbed() {
     }
 }
 
-/// E4001 in the `provide` of a `dyn handler` (experimental `dyn-handler`): the operations are added
+/// E4001 in the `provide` of a `dyn handler`: the operations are added
 /// to the `provide`.
 #[test]
 fn missing_operations_of_provide_are_stubbed() {
     let text = "effect Reader {\n  fn read(max: Int) -> Int\n}\n\ndyn handler One() -> Reader {\n  provide {}\n}\n";
-    let manifest = [("/app/Pome.toml", "[experimental]\ndyn-handler = true\n")];
+    let manifest = [("/app/Pome.toml", "")];
     let actions = fixes(text, "provide", &manifest);
     assert_eq!(actions.len(), 1, "{actions:?}");
     assert_eq!(actions[0].title, "Implement missing operations");

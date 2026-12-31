@@ -25,10 +25,12 @@ pub use validation::{has_pattern_shape, loop_init_type_help};
 /// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
 pub const ENSURE: &str = "ensure";
 
-/// The experimental feature of dynamic handlers (`[intro.experimental]`, `[effect.dyn-handler]`).
+/// Dynamic handlers (`[effect.dyn-handler]`), an experimental feature until 0.30. Its name is still
+/// accepted, with W2304 (`[intro.experimental]`).
 pub const DYN_HANDLER: &str = "dyn-handler";
 
-/// The experimental feature of the statement `scoped with` (`[intro.experimental]`, `[fn.block]`).
+/// The statement `scoped with` (`[fn.block]`), an experimental feature until 0.30. Its name is still
+/// accepted, with W2304 (`[intro.experimental]`).
 pub const SCOPED_WITH: &str = "scoped-with";
 
 /// The experimental feature of default values of parameters (`[intro.experimental]`,
@@ -55,12 +57,6 @@ pub struct SyntaxFeatures {
     /// Without it, they are reserved words without syntax (`[kw.future]`), and an ensure statement
     /// is E1109.
     pub ensure: bool,
-    /// [`DYN_HANDLER`]: `provide` is a reserved word (`[kw.reserved]`). Without it, `provide` is a
-    /// name, and a `dyn handler`, a `provide { ... }` and a static `handler` member are E1109.
-    pub dyn_handler: bool,
-    /// [`SCOPED_WITH`]: a statement can be a `scoped with`. Without it, one is E1109. The nodes are
-    /// the same either way.
-    pub scoped_with: bool,
     /// [`DEFAULT_ARGUMENTS`]: a parameter of a top-level fn can have a default value. Without it,
     /// the `=` is E1101. The nodes are the same either way.
     pub default_arguments: bool,
@@ -74,8 +70,6 @@ impl SyntaxFeatures {
     pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
         SyntaxFeatures {
             ensure: is_enabled(ENSURE),
-            dyn_handler: is_enabled(DYN_HANDLER),
-            scoped_with: is_enabled(SCOPED_WITH),
             default_arguments: is_enabled(DEFAULT_ARGUMENTS),
             markup: false,
         }

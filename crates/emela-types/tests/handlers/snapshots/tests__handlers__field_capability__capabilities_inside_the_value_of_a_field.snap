@@ -13,6 +13,6 @@ closing_match: fn(Box) -> Int uses { b, b }
   b: Box
 `s.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
 `self.b.a.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
-`ClosingBox` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingBox", release: true } }
-`ClosingTuple` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingTuple", release: true } }
-`ClosingMatch` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingMatch", release: true } }
+`ClosingBox` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingBox", release: true, is_dyn: false } }
+`ClosingTuple` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingTuple", release: true, is_dyn: false } }
+`ClosingMatch` SuspendingFnOp { op: "get", call: Handler { handler: "ClosingMatch", release: true, is_dyn: false } }

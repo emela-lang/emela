@@ -3899,15 +3899,6 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
-            "value": "provide"
-          },
-          "named": true,
-          "value": "identifier"
-        },
-        {
-          "type": "ALIAS",
-          "content": {
-            "type": "STRING",
             "value": "scoped"
           },
           "named": true,
@@ -6808,10 +6799,6 @@
   "conflicts": [
     [
       "module_path"
-    ],
-    [
-      "provide_expression",
-      "_name"
     ]
   ],
   "precedences": [],
@@ -6969,6 +6956,10 @@
       {
         "type": "STRING",
         "value": "break"
+      },
+      {
+        "type": "STRING",
+        "value": "provide"
       },
       {
         "type": "STRING",

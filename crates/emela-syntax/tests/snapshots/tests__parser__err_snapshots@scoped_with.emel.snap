@@ -3,217 +3,215 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/scoped_with.emel
 ---
-ROOT@0..534
-  COMMENT@0..27 "# experimental: scoped-with"
-  NEWLINE@27..28 "\n"
-  COMMENT@28..95 "# E1117: nothing comes after it in its block, whatever block it is."
-  NEWLINE@95..96 "\n"
-  FN_DECL@96..216
-    FN_KW@96..98 "fn"
-    WHITESPACE@98..99 " "
-    LOWER_NAME@99..103 "last"
-    PARAM_LIST@103..112
-      L_PAREN@103..104 "("
-      PARAM@104..111
-        LOWER_NAME@104..105 "c"
-        COLON@105..106 ":"
-        WHITESPACE@106..107 " "
-        PATH_TYPE@107..111
-          PATH@107..111
-            TYPE_NAME@107..111 "Bool"
-      R_PAREN@111..112 ")"
-    WHITESPACE@112..113 " "
-    BLOCK_EXPR@113..216
-      L_BRACE@113..114 "{"
-      NEWLINE@114..115 "\n"
-      WHITESPACE@115..117 "  "
-      IF_EXPR@117..143
-        IF_KW@117..119 "if"
-        WHITESPACE@119..120 " "
-        NAME_REF@120..121
-          LOWER_NAME@120..121 "c"
-        WHITESPACE@121..122 " "
-        BLOCK_EXPR@122..143
-          L_BRACE@122..123 "{"
-          WHITESPACE@123..124 " "
-          SCOPED_WITH@124..141
-            LOWER_NAME@124..130 "scoped"
-            WHITESPACE@130..131 " "
-            WITH_KW@131..135 "with"
-            WHITESPACE@135..136 " "
-            PATH@136..141
-              TYPE_NAME@136..141 "Quiet"
-          WHITESPACE@141..142 " "
-          R_BRACE@142..143 "}"
-      NEWLINE@143..144 "\n"
-      WHITESPACE@144..146 "  "
-      SCOPED_WITH@146..163
-        LOWER_NAME@146..152 "scoped"
-        WHITESPACE@152..153 " "
-        WITH_KW@153..157 "with"
-        WHITESPACE@157..158 " "
-        PATH@158..163
-          TYPE_NAME@158..163 "Quiet"
-      NEWLINE@163..164 "\n"
-      WHITESPACE@164..166 "  "
-      SCOPED_WITH@166..194
-        LOWER_NAME@166..172 "scoped"
-        WHITESPACE@172..173 " "
-        WITH_KW@173..177 "with"
-        WHITESPACE@177..178 " "
-        L_PAREN@178..179 "("
-        NEWLINE_CONT@179..180 "\n"
-        WHITESPACE@180..184 "    "
-        PATH@184..189
-          TYPE_NAME@184..189 "Quiet"
-        COMMA@189..190 ","
-        NEWLINE_CONT@190..191 "\n"
-        WHITESPACE@191..193 "  "
-        R_PAREN@193..194 ")"
-      NEWLINE@194..195 "\n"
-      WHITESPACE@195..197 "  "
-      COMMENT@197..214 "# Only a comment."
-      NEWLINE@214..215 "\n"
-      R_BRACE@215..216 "}"
-  NEWLINE@216..217 "\n"
-  NEWLINE@217..218 "\n"
-  COMMENT@218..297 "# At least one item is required, and it has no block of its own (E1101, E1109)."
-  NEWLINE@297..298 "\n"
-  FN_DECL@298..421
-    FN_KW@298..300 "fn"
-    WHITESPACE@300..301 " "
-    LOWER_NAME@301..306 "parts"
-    PARAM_LIST@306..308
-      L_PAREN@306..307 "("
-      R_PAREN@307..308 ")"
-    WHITESPACE@308..309 " "
-    BLOCK_EXPR@309..421
-      L_BRACE@309..310 "{"
-      NEWLINE@310..311 "\n"
-      WHITESPACE@311..313 "  "
-      SCOPED_WITH@313..324
-        LOWER_NAME@313..319 "scoped"
-        WHITESPACE@319..320 " "
-        WITH_KW@320..324 "with"
-      NEWLINE@324..325 "\n"
-      WHITESPACE@325..327 "  "
-      SCOPED_WITH@327..341
-        LOWER_NAME@327..333 "scoped"
-        WHITESPACE@333..334 " "
-        WITH_KW@334..338 "with"
+ROOT@0..506
+  COMMENT@0..67 "# E1117: nothing comes after it in its block, whatever block it is."
+  NEWLINE@67..68 "\n"
+  FN_DECL@68..188
+    FN_KW@68..70 "fn"
+    WHITESPACE@70..71 " "
+    LOWER_NAME@71..75 "last"
+    PARAM_LIST@75..84
+      L_PAREN@75..76 "("
+      PARAM@76..83
+        LOWER_NAME@76..77 "c"
+        COLON@77..78 ":"
+        WHITESPACE@78..79 " "
+        PATH_TYPE@79..83
+          PATH@79..83
+            TYPE_NAME@79..83 "Bool"
+      R_PAREN@83..84 ")"
+    WHITESPACE@84..85 " "
+    BLOCK_EXPR@85..188
+      L_BRACE@85..86 "{"
+      NEWLINE@86..87 "\n"
+      WHITESPACE@87..89 "  "
+      IF_EXPR@89..115
+        IF_KW@89..91 "if"
+        WHITESPACE@91..92 " "
+        NAME_REF@92..93
+          LOWER_NAME@92..93 "c"
+        WHITESPACE@93..94 " "
+        BLOCK_EXPR@94..115
+          L_BRACE@94..95 "{"
+          WHITESPACE@95..96 " "
+          SCOPED_WITH@96..113
+            LOWER_NAME@96..102 "scoped"
+            WHITESPACE@102..103 " "
+            WITH_KW@103..107 "with"
+            WHITESPACE@107..108 " "
+            PATH@108..113
+              TYPE_NAME@108..113 "Quiet"
+          WHITESPACE@113..114 " "
+          R_BRACE@114..115 "}"
+      NEWLINE@115..116 "\n"
+      WHITESPACE@116..118 "  "
+      SCOPED_WITH@118..135
+        LOWER_NAME@118..124 "scoped"
+        WHITESPACE@124..125 " "
+        WITH_KW@125..129 "with"
+        WHITESPACE@129..130 " "
+        PATH@130..135
+          TYPE_NAME@130..135 "Quiet"
+      NEWLINE@135..136 "\n"
+      WHITESPACE@136..138 "  "
+      SCOPED_WITH@138..166
+        LOWER_NAME@138..144 "scoped"
+        WHITESPACE@144..145 " "
+        WITH_KW@145..149 "with"
+        WHITESPACE@149..150 " "
+        L_PAREN@150..151 "("
+        NEWLINE_CONT@151..152 "\n"
+        WHITESPACE@152..156 "    "
+        PATH@156..161
+          TYPE_NAME@156..161 "Quiet"
+        COMMA@161..162 ","
+        NEWLINE_CONT@162..163 "\n"
+        WHITESPACE@163..165 "  "
+        R_PAREN@165..166 ")"
+      NEWLINE@166..167 "\n"
+      WHITESPACE@167..169 "  "
+      COMMENT@169..186 "# Only a comment."
+      NEWLINE@186..187 "\n"
+      R_BRACE@187..188 "}"
+  NEWLINE@188..189 "\n"
+  NEWLINE@189..190 "\n"
+  COMMENT@190..269 "# At least one item is required, and it has no block of its own (E1101, E1109)."
+  NEWLINE@269..270 "\n"
+  FN_DECL@270..393
+    FN_KW@270..272 "fn"
+    WHITESPACE@272..273 " "
+    LOWER_NAME@273..278 "parts"
+    PARAM_LIST@278..280
+      L_PAREN@278..279 "("
+      R_PAREN@279..280 ")"
+    WHITESPACE@280..281 " "
+    BLOCK_EXPR@281..393
+      L_BRACE@281..282 "{"
+      NEWLINE@282..283 "\n"
+      WHITESPACE@283..285 "  "
+      SCOPED_WITH@285..296
+        LOWER_NAME@285..291 "scoped"
+        WHITESPACE@291..292 " "
+        WITH_KW@292..296 "with"
+      NEWLINE@296..297 "\n"
+      WHITESPACE@297..299 "  "
+      SCOPED_WITH@299..313
+        LOWER_NAME@299..305 "scoped"
+        WHITESPACE@305..306 " "
+        WITH_KW@306..310 "with"
+        WHITESPACE@310..311 " "
+        L_PAREN@311..312 "("
+        R_PAREN@312..313 ")"
+      NEWLINE@313..314 "\n"
+      WHITESPACE@314..316 "  "
+      SCOPED_WITH@316..327
+        LOWER_NAME@316..322 "scoped"
+        WHITESPACE@322..323 " "
+        WITH_KW@323..327 "with"
+      WHITESPACE@327..328 " "
+      ERROR@328..329
+        INT@328..329 "1"
+      NEWLINE@329..330 "\n"
+      WHITESPACE@330..332 "  "
+      SCOPED_WITH@332..349
+        LOWER_NAME@332..338 "scoped"
         WHITESPACE@338..339 " "
-        L_PAREN@339..340 "("
-        R_PAREN@340..341 ")"
-      NEWLINE@341..342 "\n"
-      WHITESPACE@342..344 "  "
-      SCOPED_WITH@344..355
-        LOWER_NAME@344..350 "scoped"
-        WHITESPACE@350..351 " "
-        WITH_KW@351..355 "with"
-      WHITESPACE@355..356 " "
-      ERROR@356..357
-        INT@356..357 "1"
-      NEWLINE@357..358 "\n"
-      WHITESPACE@358..360 "  "
-      SCOPED_WITH@360..377
-        LOWER_NAME@360..366 "scoped"
-        WHITESPACE@366..367 " "
-        WITH_KW@367..371 "with"
-        WHITESPACE@371..372 " "
-        PATH@372..377
-          TYPE_NAME@372..377 "Quiet"
-      WHITESPACE@377..378 " "
-      ERROR@378..383
-        L_BRACE@378..379 "{"
-        WHITESPACE@379..380 " "
-        INT@380..381 "1"
-        WHITESPACE@381..382 " "
-        R_BRACE@382..383 "}"
-      NEWLINE@383..384 "\n"
-      WHITESPACE@384..386 "  "
-      SCOPED_WITH@386..403
-        LOWER_NAME@386..392 "scoped"
-        WHITESPACE@392..393 " "
-        WITH_KW@393..397 "with"
-        WHITESPACE@397..398 " "
-        PATH@398..403
-          TYPE_NAME@398..403 "Quiet"
-      WHITESPACE@403..404 " "
-      ERROR@404..415
-        L_BRACE@404..405 "{"
-        NEWLINE@405..406 "\n"
-        WHITESPACE@406..410 "    "
-        INT@410..411 "1"
-        NEWLINE@411..412 "\n"
-        WHITESPACE@412..414 "  "
-        R_BRACE@414..415 "}"
-      NEWLINE@415..416 "\n"
-      WHITESPACE@416..418 "  "
-      LITERAL@418..419
-        INT@418..419 "2"
-      NEWLINE@419..420 "\n"
-      R_BRACE@420..421 "}"
-  NEWLINE@421..422 "\n"
-  NEWLINE@422..423 "\n"
-  COMMENT@423..462 "# It is a statement, not an expression."
-  NEWLINE@462..463 "\n"
-  FN_DECL@463..533
-    FN_KW@463..465 "fn"
-    WHITESPACE@465..466 " "
-    LOWER_NAME@466..476 "expression"
-    PARAM_LIST@476..478
-      L_PAREN@476..477 "("
-      R_PAREN@477..478 ")"
-    WHITESPACE@478..479 " "
-    BLOCK_EXPR@479..533
-      L_BRACE@479..480 "{"
-      NEWLINE@480..481 "\n"
-      WHITESPACE@481..483 "  "
-      BINDING@483..493
-        NAME_REF@483..484
-          LOWER_NAME@483..484 "x"
-        WHITESPACE@484..485 " "
-        EQ@485..486 "="
-        WHITESPACE@486..487 " "
-        NAME_REF@487..493
-          LOWER_NAME@487..493 "scoped"
-      WHITESPACE@493..494 " "
-      ERROR@494..504
-        WITH_KW@494..498 "with"
-        WHITESPACE@498..499 " "
-        TYPE_NAME@499..504 "Quiet"
-      NEWLINE@504..505 "\n"
-      WHITESPACE@505..507 "  "
-      CALL_EXPR@507..515
-        NAME_REF@507..508
-          LOWER_NAME@507..508 "f"
-        ARG_LIST@508..515
-          L_PAREN@508..509 "("
-          NAME_REF@509..515
-            LOWER_NAME@509..515 "scoped"
-      WHITESPACE@515..516 " "
-      ERROR@516..527
-        WITH_KW@516..520 "with"
-        WHITESPACE@520..521 " "
-        TYPE_NAME@521..526 "Quiet"
-        R_PAREN@526..527 ")"
-      NEWLINE@527..528 "\n"
-      WHITESPACE@528..530 "  "
-      LITERAL@530..531
-        INT@530..531 "1"
-      NEWLINE@531..532 "\n"
-      R_BRACE@532..533 "}"
-  NEWLINE@533..534 "\n"
-error[E1117]@124..130: this `scoped with` has nothing after it
+        WITH_KW@339..343 "with"
+        WHITESPACE@343..344 " "
+        PATH@344..349
+          TYPE_NAME@344..349 "Quiet"
+      WHITESPACE@349..350 " "
+      ERROR@350..355
+        L_BRACE@350..351 "{"
+        WHITESPACE@351..352 " "
+        INT@352..353 "1"
+        WHITESPACE@353..354 " "
+        R_BRACE@354..355 "}"
+      NEWLINE@355..356 "\n"
+      WHITESPACE@356..358 "  "
+      SCOPED_WITH@358..375
+        LOWER_NAME@358..364 "scoped"
+        WHITESPACE@364..365 " "
+        WITH_KW@365..369 "with"
+        WHITESPACE@369..370 " "
+        PATH@370..375
+          TYPE_NAME@370..375 "Quiet"
+      WHITESPACE@375..376 " "
+      ERROR@376..387
+        L_BRACE@376..377 "{"
+        NEWLINE@377..378 "\n"
+        WHITESPACE@378..382 "    "
+        INT@382..383 "1"
+        NEWLINE@383..384 "\n"
+        WHITESPACE@384..386 "  "
+        R_BRACE@386..387 "}"
+      NEWLINE@387..388 "\n"
+      WHITESPACE@388..390 "  "
+      LITERAL@390..391
+        INT@390..391 "2"
+      NEWLINE@391..392 "\n"
+      R_BRACE@392..393 "}"
+  NEWLINE@393..394 "\n"
+  NEWLINE@394..395 "\n"
+  COMMENT@395..434 "# It is a statement, not an expression."
+  NEWLINE@434..435 "\n"
+  FN_DECL@435..505
+    FN_KW@435..437 "fn"
+    WHITESPACE@437..438 " "
+    LOWER_NAME@438..448 "expression"
+    PARAM_LIST@448..450
+      L_PAREN@448..449 "("
+      R_PAREN@449..450 ")"
+    WHITESPACE@450..451 " "
+    BLOCK_EXPR@451..505
+      L_BRACE@451..452 "{"
+      NEWLINE@452..453 "\n"
+      WHITESPACE@453..455 "  "
+      BINDING@455..465
+        NAME_REF@455..456
+          LOWER_NAME@455..456 "x"
+        WHITESPACE@456..457 " "
+        EQ@457..458 "="
+        WHITESPACE@458..459 " "
+        NAME_REF@459..465
+          LOWER_NAME@459..465 "scoped"
+      WHITESPACE@465..466 " "
+      ERROR@466..476
+        WITH_KW@466..470 "with"
+        WHITESPACE@470..471 " "
+        TYPE_NAME@471..476 "Quiet"
+      NEWLINE@476..477 "\n"
+      WHITESPACE@477..479 "  "
+      CALL_EXPR@479..487
+        NAME_REF@479..480
+          LOWER_NAME@479..480 "f"
+        ARG_LIST@480..487
+          L_PAREN@480..481 "("
+          NAME_REF@481..487
+            LOWER_NAME@481..487 "scoped"
+      WHITESPACE@487..488 " "
+      ERROR@488..499
+        WITH_KW@488..492 "with"
+        WHITESPACE@492..493 " "
+        TYPE_NAME@493..498 "Quiet"
+        R_PAREN@498..499 ")"
+      NEWLINE@499..500 "\n"
+      WHITESPACE@500..502 "  "
+      LITERAL@502..503
+        INT@502..503 "1"
+      NEWLINE@503..504 "\n"
+      R_BRACE@504..505 "}"
+  NEWLINE@505..506 "\n"
+error[E1117]@96..102: this `scoped with` has nothing after it
   = help: write after it the statements that use what it opens
-error[E1117]@166..172: this `scoped with` has nothing after it
+error[E1117]@138..144: this `scoped with` has nothing after it
   = help: write after it the statements that use what it opens
-error[E1101]@324..325: expected type name
-error[E1101]@340..341: expected type name
-error[E1101]@356..357: expected type name
-error[E1109]@356..357: expected newline or `}` after statement
-error[E1109]@378..379: expected newline or `}` after statement
-error[E1109]@404..405: expected newline or `}` after statement
-error[E1109]@494..498: expected newline or `}` after statement
-error[E1101]@516..520: expected `)`
-error[E1109]@516..520: expected newline or `}` after statement
+error[E1101]@296..297: expected type name
+error[E1101]@312..313: expected type name
+error[E1101]@328..329: expected type name
+error[E1109]@328..329: expected newline or `}` after statement
+error[E1109]@350..351: expected newline or `}` after statement
+error[E1109]@376..377: expected newline or `}` after statement
+error[E1109]@466..470: expected newline or `}` after statement
+error[E1101]@488..492: expected `)`
+error[E1109]@488..492: expected newline or `}` after statement

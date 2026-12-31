@@ -3,8 +3,9 @@
 
 use crate::common;
 
+use crate::common::check_program;
 use common::resolve_main;
-use emela_types::{BoundaryPlace, DiagnosticKind, NonBoundary, check_program};
+use emela_types::{BoundaryPlace, DiagnosticKind, NonBoundary};
 
 /// The E5006 of `src`, one per line in source order: the function, the place, the type and what it
 /// is. There is no other diagnostic.

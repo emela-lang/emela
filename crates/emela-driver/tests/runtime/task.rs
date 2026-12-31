@@ -104,7 +104,7 @@ fn run_main_on(
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{target}: {:?}",
         analysis.diagnostics
     );
@@ -182,7 +182,7 @@ fn run_tests_on(
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{target}: {:?}",
         analysis.diagnostics
     );

@@ -1,5 +1,3 @@
-# experimental: scoped-with
-# experimental: dyn-handler
 # experimental: ensure
 # `scoped with items` is `with items { ... }` around the rest of its block (`[fn.block]`): the
 # order of the inits and the releases, the block it ends with, how a value, a failure and a defect

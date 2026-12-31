@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 handler One() -> Reader {
   provide { fn read() { 1 } }
 }

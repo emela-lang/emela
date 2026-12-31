@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 # `self` passed as the capability of the handler (`[effect.handler]`) in a local fn (`[fn.local]`) of
 # an operation and of a release: by itself, through another local fn, in a local fn used as a value,
 # and in one that calls itself.

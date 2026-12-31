@@ -301,6 +301,7 @@ impl<'a> BodyInfer<'a> {
                 let kind = report(SuspendingCall::Handler {
                     handler: SmolStr::default(),
                     release: false,
+                    is_dyn: false,
                 });
                 self.non_suspending_bodies
                     .push(NonSuspendingBody { withs, kind });
@@ -485,7 +486,7 @@ impl<'a> BodyInfer<'a> {
 }
 
 impl BodyInfer<'_> {
-    /// Why opening `member` may suspend: it is a `suspend handler` (`[effect.decl]`).
+    /// Why opening `member` may suspend: it is declared with `suspend` (`[effect.decl]`).
     fn suspending_member(&self, member: DefId) -> Option<SuspendingCall> {
         let program = self.program;
         let Some(Item::Member(m)) = program.item(member) else {
@@ -497,6 +498,7 @@ impl BodyInfer<'_> {
                 .map(|e| program.defs[e].name.clone())
                 .unwrap_or_default(),
             member: program.defs[member].name.clone(),
+            is_dyn: m.kind == emela_resolve::hir::MemberKind::Dyn,
         })
     }
 

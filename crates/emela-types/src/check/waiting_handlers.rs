@@ -68,6 +68,7 @@ pub(crate) fn check(
                 let opened = SuspendingCall::Handler {
                     handler: program.defs[handler].name.clone(),
                     release,
+                    is_dyn: matches!(program.item(handler), Some(Item::Handler(h)) if h.is_dyn()),
                 };
                 let mut kind = body.kind.clone();
                 if let DiagnosticKind::SuspendingFnOp { call, .. }

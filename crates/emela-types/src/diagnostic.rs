@@ -337,6 +337,13 @@ pub enum DiagnosticKind {
         kind: MemberKind,
         through: OpenedThrough,
     },
+    /// A handler member opened as an expression in an init, which is deprecated (W4005,
+    /// `[effect.handler]`).
+    MemberInInit {
+        member: SmolStr,
+        effect: SmolStr,
+        through: OpenedThrough,
+    },
     /// Two effects listed after the `:` of a handler or a handler member have an operation (or
     /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
     SharedOperationName {
@@ -690,11 +697,20 @@ pub enum SuspendingCall {
     External { callee: SmolStr },
     /// A `for`, which waits in `next` of its generator (`[fn.loop]`).
     For,
-    /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
-    /// (`[effect.decl]`).
-    Member { effect: SmolStr, member: SmolStr },
-    /// A `with` that opens `handler`, whose release (or otherwise init) may suspend.
-    Handler { handler: SmolStr, release: bool },
+    /// Opening a `suspend handler` or `suspend dyn handler` member, as an item of `with` or, for
+    /// the former, as a call inside an init (`[effect.decl]`).
+    Member {
+        effect: SmolStr,
+        member: SmolStr,
+        is_dyn: bool,
+    },
+    /// A `with` that opens `handler`, whose release (or otherwise init, or setup of a
+    /// `dyn handler`) may suspend.
+    Handler {
+        handler: SmolStr,
+        release: bool,
+        is_dyn: bool,
+    },
     /// A call of a function or function value whose R is not Immediate. `callee` is the name of
     /// the function or local variable called; `effects` lists the effects in R that may suspend
     /// (those with a suspend fn, or Async).

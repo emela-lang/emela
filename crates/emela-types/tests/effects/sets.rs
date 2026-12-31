@@ -603,7 +603,7 @@ fn d[B, A](y: B, x: A, f: fn(A) -> Bool, n: Int) {
 "#;
     let (program, module, resolve_diagnostics) = resolve_main(src);
     assert_eq!(resolve_diagnostics, []);
-    let types = emela_types::check_program(&program);
+    let types = crate::common::check_program(&program);
     let cons = &types.ty_table.cons;
     let sig = |name: &str| {
         let (def, _) = program

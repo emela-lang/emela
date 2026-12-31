@@ -1,13 +1,10 @@
-//! Diagnostics of `scoped with` (Experimental `scoped-with`, `[fn.block]`): what a module that does
-//! not enable the feature sees (`[intro.experimental]`), a `scoped with` without a rest, and the rules
+//! Diagnostics of `scoped with` (`[fn.block]`): a `scoped with` without a rest, and the rules
 //! of `with` that hold for its rest (`[effect.with]`, `[effect.escape]`, `[effect.dyn-handler]`).
 
 use emela_driver::{Typecheck, render};
 
 use super::check_files;
 use super::dyn_handler::diagnostics;
-
-const ENABLED: &str = "[experimental]\nscoped-with = true\ndyn-handler = true\n";
 
 /// What the programs below use.
 const DECLARATIONS: &str = r#"import Std.State.{State}
@@ -16,43 +13,30 @@ effect Reader { fn read() -> Int }
 handler Quiet: Logger { fn info(_) { () } }
 "#;
 
-/// `src` after [`DECLARATIONS`] with the features has the diagnostics `expected`, one per line.
+/// `src` after [`DECLARATIONS`] has the diagnostics `expected`, one per line.
 #[track_caller]
 fn check(src: &str, expected: &[&str]) {
-    let found = diagnostics(ENABLED, DECLARATIONS, src);
+    let found = diagnostics("", DECLARATIONS, src);
     assert_eq!(found, expected, "\n{}", found.join("\n"));
 }
 
-/// `[diag.list]`: without the feature it is E1109 at `scoped`, with the note and the help that
-/// enables it, and not E1117 as well. With it, one that is the last statement of its block is
-/// E1117 with its note and help.
+/// `[diag.list]`: one that is the last statement of its block is E1117, with a help and no note.
 #[test]
-fn the_note_and_the_help_of_the_feature() {
+fn without_a_rest() {
     let src = "effect Logger { fn info() -> () }\nhandler Quiet: Logger { fn info() { () } }\nfn main() {\n  scoped with Quiet\n}\n";
-    let rendered = |manifest: &str| {
-        let mut frontend = Typecheck::default();
-        let files = [("app/Pome.toml", manifest), ("app/src/main.emel", src)];
-        let analysis = check_files(&files, "app", &mut frontend);
-        let codes: Vec<_> = analysis.diagnostics.iter().map(|d| d.code).collect();
-        let text = render(&analysis.diagnostics, &analysis.sources, false);
-        assert!(text.contains(":4:3 ]"), "{text}");
-        assert!(
-            text.contains("= note: experimental feature `scoped-with`\n"),
-            "{text}"
-        );
-        (codes, text)
-    };
-    let (codes, text) = rendered("");
-    assert_eq!(codes, [Some("E1109")], "{text}");
-    let help = "= help: enable it with `scoped-with = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-scoped-with`";
-    assert!(text.contains(help), "{text}");
-
-    let (codes, text) = rendered(ENABLED);
-    assert_eq!(codes, [Some("E1117")], "{text}");
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[("app/Pome.toml", ""), ("app/src/main.emel", src)],
+        "app",
+        &mut frontend,
+    );
+    let text = render(&analysis.diagnostics, &analysis.sources, false);
+    assert!(text.contains(":4:3 ]"), "{text}");
     assert!(
         text.contains("error[E1117]: this `scoped with` has nothing after it\n"),
         "{text}"
     );
+    assert!(!text.contains("= note"), "{text}");
     let help = "= help: write after it the statements that use what it opens";
     assert!(text.contains(help), "{text}");
 }

@@ -393,11 +393,11 @@ impl MemberSig {
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
-    /// Whether it is a `dyn handler` member (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+    /// Whether it is a `dyn handler` member (`[effect.dyn-handler]`).
     pub fn is_dyn(&self) -> bool {
         has_dyn_mark(&self.0)
     }
-    /// Whether it is a static `handler` member (Experimental `dyn-handler`): no parentheses.
+    /// Whether it is a static `handler` member: no parentheses.
     pub fn is_static(&self) -> bool {
         !self.is_dyn() && !self.is_suspend() && self.param_list().is_none()
     }
@@ -449,7 +449,7 @@ impl HandlerDecl {
         child(&self.0)
     }
     /// Whether it is a `dyn handler`, or the implementation of a `dyn handler` member
-    /// (Experimental `dyn-handler`, `[effect.dyn-handler]`).
+    /// (`[effect.dyn-handler]`).
     pub fn is_dyn(&self) -> bool {
         has_dyn_mark(&self.0)
     }
@@ -469,8 +469,8 @@ impl HandlerDecl {
     pub fn fails(&self) -> Option<SyntaxNode> {
         self.0.children().find(|n| n.kind() == FAILS_CLAUSE)
     }
-    /// Whether it is the implementation of a static `handler` member (Experimental
-    /// `dyn-handler`): `handler M { ... }` inside a handler or `provide`.
+    /// Whether it is the implementation of a static `handler` member: `handler M { ... }` inside a
+    /// handler or `provide`.
     pub fn is_static_member(&self) -> bool {
         !self.is_dyn()
             && self.0.parent().is_some_and(|p| p.kind() == ITEM_LIST)
@@ -522,8 +522,7 @@ impl HandlerDecl {
 }
 
 ast_node!(
-    /// `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
-    /// `[effect.dyn-handler]`).
+    /// `provide { fn now() { at }⏎ release { () } }` (`[effect.dyn-handler]`).
     ProvideExpr,
     PROVIDE_EXPR
 );

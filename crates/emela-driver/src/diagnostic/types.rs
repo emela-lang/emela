@@ -28,9 +28,6 @@ pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
 /// The note of the diagnostics of the experimental feature `default-arguments`.
 const DEFAULT_ARGUMENTS_NOTE: &str = "experimental feature `default-arguments`";
 
-/// The note of the diagnostics of the experimental feature `dyn-handler`.
-pub(crate) const DYN_HANDLER_NOTE: &str = "experimental feature `dyn-handler`";
-
 /// The kind of the X of an item `X by S`, as messages call it (`[effect.label]`).
 fn label_or_effect(is_label: bool) -> &'static str {
     if is_label { "label" } else { "effect" }
@@ -1015,25 +1012,37 @@ impl Diagnostic {
                 } else {
                     "(...)"
                 };
-                let item = |through: &str| {
+                help = Some(open_as_item(effect, through, |through| {
                     format!(
                         "open it as an item of `with`: `with x = {through}.{member}{args} {{ ... }}`"
                     )
+                }));
+                // A form that is deprecated is not told for the others.
+                let in_init = if *kind == MemberKind::Init {
+                    " or called in an `init`"
+                } else {
+                    ""
                 };
-                help = Some(match through {
-                    OpenedThrough::Effect => item(effect),
-                    OpenedThrough::Variable(name) => item(name),
-                    OpenedThrough::Expr => format!(
-                        "bind the capability to a variable, and {}",
-                        item(&emela_resolve::alias_name(effect))
-                    ),
-                });
                 (
                     Severity::Error,
                     Some(code::MEMBER_OUTSIDE_INIT),
+                    format!("handler member `{member}` can only be opened in `with`{in_init}"),
+                )
+            }
+            TypeDiagnosticKind::MemberInInit {
+                member,
+                effect,
+                through,
+            } => {
+                help = Some(open_as_item(effect, through, |through| {
                     format!(
-                        "handler member `{member}` can only be opened in `with` or called in an `init`"
-                    ),
+                        "open it in a `dyn handler`, around its `provide`: `with x = {through}.{member}(...) {{ provide {{ ... }} }}`"
+                    )
+                }));
+                (
+                    Severity::Warning,
+                    Some(code::MEMBER_IN_INIT),
+                    format!("opening handler member `{member}` in an `init` is deprecated"),
                 )
             }
             TypeDiagnosticKind::InnerHandlerMismatch {
@@ -1058,7 +1067,6 @@ impl Diagnostic {
                         "`{handler}` implements `{found}`, but handler member `{member}` of `{effect}` is `{expected}`"
                     ),
                     InnerHandlerMismatch::Form { member: kind } => {
-                        note = Some(DYN_HANDLER_NOTE.to_owned());
                         let (what, fix) = match kind {
                             MemberKind::Init => (
                                 "declared with `handler` and parameters",
@@ -1680,7 +1688,6 @@ impl Diagnostic {
                 (Severity::Error, Some(code::SUSPEND_IMPL), message)
             }
             TypeDiagnosticKind::SuspendDynHandler { handler, member } => {
-                note = Some(DYN_HANDLER_NOTE.to_owned());
                 help = Some("remove `suspend`".to_owned());
                 (
                     Severity::Error,
@@ -1696,7 +1703,6 @@ impl Diagnostic {
                 )
             }
             TypeDiagnosticKind::MissingProvide { is_loop } => {
-                note = Some(DYN_HANDLER_NOTE.to_owned());
                 if *is_loop {
                     help =
                         Some("bind the value of the loop, and write `provide` after it".to_owned());
@@ -2052,6 +2058,19 @@ fn joined(items: &[String], word: &str) -> String {
     }
 }
 
+/// The help of a handler member that has to be opened as an item of `with`, which takes a variable
+/// only. `item` writes it with what the member is opened through.
+fn open_as_item(effect: &str, through: &OpenedThrough, item: impl Fn(&str) -> String) -> String {
+    match through {
+        OpenedThrough::Effect => item(effect),
+        OpenedThrough::Variable(name) => item(name),
+        OpenedThrough::Expr => format!(
+            "bind the capability to a variable, and {}",
+            item(&emela_resolve::alias_name(effect))
+        ),
+    }
+}
+
 /// Why a call may suspend, for E4303 (spec 8.1).
 fn suspending_cause(call: &SuspendingCall) -> String {
     match call {
@@ -2060,13 +2079,24 @@ fn suspending_cause(call: &SuspendingCall) -> String {
         }
         SuspendingCall::External { callee } => format!("external function `{callee}` may suspend"),
         SuspendingCall::For => "this `for` may suspend".to_owned(),
-        SuspendingCall::Member { effect, member } => {
-            format!(
-                "handler member `{member}` of `{effect}` is a `suspend handler` and may suspend"
-            )
+        SuspendingCall::Member {
+            effect,
+            member,
+            is_dyn,
+        } => {
+            let form = if *is_dyn { "dyn handler" } else { "handler" };
+            format!("handler member `{member}` of `{effect}` is a `suspend {form}` and may suspend")
         }
-        SuspendingCall::Handler { handler, release } => {
-            let part = if *release { "release" } else { "init" };
+        SuspendingCall::Handler {
+            handler,
+            release,
+            is_dyn,
+        } => {
+            let part = match (release, is_dyn) {
+                (true, _) => "release",
+                (false, true) => "setup",
+                (false, false) => "init",
+            };
             format!("the {part} of handler `{handler}` may suspend")
         }
         SuspendingCall::Fn { callee, effects } => {
@@ -2117,8 +2147,7 @@ impl Diagnostic {
             is_dyn: used.is_dyn,
         };
         let effect = &used.provide;
-        let out =
-            (out.with_note(DYN_HANDLER_NOTE)).with_help(bind_before_provide(&bind_in, "x", effect));
+        let out = out.with_help(bind_before_provide(&bind_in, "x", effect));
         if !used.through {
             return out;
         }

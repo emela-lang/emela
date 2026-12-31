@@ -1360,10 +1360,6 @@ pub dyn handler Logged[S](name: S) -> Files fails Boom {
   }
 }
 
-fn provide(provide: Int) -> Int {
-  if provide { provide(provide) } else { provide }
-}
-
 ---
 
 (source_file
@@ -1444,26 +1440,16 @@ fn provide(provide: Int) -> Int {
                       (pattern_parameter
                         (identifier)))
                     (block
-                      (identifier)))))))))))
-  (function_declaration
-    (identifier)
-    (parameters
-      (parameter
-        (identifier)
-        (type_reference
-          (type_identifier))))
-    (type_reference
-      (type_identifier))
-    (block
-      (if_expression
-        (identifier)
-        (block
-          (call_expression
-            (identifier)
-            (arguments
-              (identifier))))
-        (block
-          (identifier))))))
+                      (identifier))))))))))))
+
+==================
+`provide` as a name
+:error
+==================
+
+fn provide(a: Int) -> Int { a }
+
+---
 
 ==================
 `Self` as the name of a type

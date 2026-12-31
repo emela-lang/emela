@@ -42,7 +42,9 @@ fn resolve_files(
         assert_eq!(parsed.diagnostics(), [], "{file}");
         trees.insert(id, parsed.tree());
     }
-    let (p, errors) = resolve(&modules, &trees, &NoBuiltins);
+    let (p, mut errors) = resolve(&modules, &trees, &NoBuiltins);
+    // Many programs keep the deprecated forms of a handler (W4004), as in `resolve_program`.
+    errors.retain(|d| !matches!(d.kind, DiagnosticKind::DeprecatedHandler { .. }));
     (p, modules, errors)
 }
 

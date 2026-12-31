@@ -1,10 +1,9 @@
-//! Diagnostics of dynamic handlers (Experimental `dyn-handler`, `[effect.dyn-handler]`): the code,
-//! the place and the message of each, as `[diag.list]` gives them. Those of the feature carry its
-//! note.
+//! Diagnostics of dynamic handlers (`[effect.dyn-handler]`) and of the deprecated forms of a handler
+//! (`[effect.handler]`): the code, the place and the message of each, as `[diag.list]` gives them.
 
 use emela_driver::{Typecheck, render};
 
-use super::check_files;
+use super::check_every;
 
 /// What the programs below use.
 const DECLARATIONS: &str = r#"import Std.Clock.{Clock}
@@ -29,7 +28,7 @@ fn audit() -> () uses { Logger } {
 pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<String> {
     let mut frontend = Typecheck::default();
     let whole = format!("{declarations}{src}");
-    let analysis = check_files(
+    let analysis = check_every(
         &[("app/Pome.toml", manifest), ("app/src/main.emel", &whole)],
         "app",
         &mut frontend,
@@ -55,10 +54,18 @@ pub(super) fn diagnostics(manifest: &str, declarations: &str, src: &str) -> Vec<
     out
 }
 
-/// `src` with the feature has the diagnostics `expected`, one per line.
+/// `src` has the diagnostics `expected`, one per line, besides W4004 and W4005
+/// (`deprecated_declarations`, `deprecated_opening_in_an_init`).
 #[track_caller]
 fn check(src: &str, expected: &str) {
-    let found = diagnostics("[experimental]\ndyn-handler = true\n", DECLARATIONS, src);
+    let mut found = diagnostics("", DECLARATIONS, src);
+    let mut deprecated = false;
+    found.retain(|line| {
+        if !line.starts_with("= help: ") {
+            deprecated = line.contains("[W4004]") || line.contains("[W4005]");
+        }
+        !deprecated
+    });
     let expected: Vec<&str> = expected
         .lines()
         .map(str::trim)
@@ -259,19 +266,19 @@ handler Holding(files: use Files): Reader {
 }
 "#,
         r#"
-4:10 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+4:10 error[E4106]: handler member `Open` can only be opened in `with`
 = help: open it as an item of `with`: `with x = fs.Open(...) { ... }`
-5:10 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+5:10 error[E4106]: handler member `Fixed` can only be opened in `with`
 = help: open it as an item of `with`: `with x = fs.Fixed { ... }`
-7:13 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+7:13 error[E4106]: handler member `Open` can only be opened in `with`
 = help: open it as an item of `with`: `with x = other.Open(...) { ... }`
-8:18 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+8:18 error[E4106]: handler member `Open` can only be opened in `with`
 = help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
-9:18 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+9:18 error[E4106]: handler member `Fixed` can only be opened in `with`
 = help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
-10:16 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+10:16 error[E4106]: handler member `Open` can only be opened in `with`
 = help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Open(...) { ... }`
-16:20 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+16:20 error[E4106]: handler member `Fixed` can only be opened in `with`
 = help: bind the capability to a variable, and open it as an item of `with`: `with x = files.Fixed { ... }`
 "#,
     );
@@ -302,9 +309,9 @@ fn g() uses { Files } {
         r#"
 4:7 error[E4106]: `dyn handler` `HAx` can only be opened in `with`
 = help: open it as an item of `with`: `with HAx(...) { ... }`
-5:7 error[E4106]: handler member `Open` can only be opened in `with` or called in an `init`
+5:7 error[E4106]: handler member `Open` can only be opened in `with`
 = help: open it as an item of `with`: `with x = Files.Open(...) { ... }`
-6:7 error[E4106]: handler member `Fixed` can only be opened in `with` or called in an `init`
+6:7 error[E4106]: handler member `Fixed` can only be opened in `with`
 = help: open it as an item of `with`: `with x = Files.Fixed { ... }`
 10:8 error[E4104]: handler `HAx` needs arguments for its `init`
 = help: write `HAx(n: ...)`
@@ -629,7 +636,7 @@ dyn handler Fixed() -> Slow {
   }
 }
 "#;
-    let found = diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let found = diagnostics("", declarations, src);
     let expected = r#"3:9 warning[W4003]: operation `run` uses `Tasks[{}, {}]` by name
 = help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = Tasks[{}, {}] { provide { ... } }`
 = help: then provide it by name where it is needed: `with Tasks[{}, {}] by x { ... }`
@@ -711,7 +718,7 @@ dyn handler Fixed[B]() -> Cell[B] {
   }
 }
 "#;
-    let found = diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let found = diagnostics("", declarations, src);
     let expected = r#"3:5 warning[W4003]: operation `run` uses `State[B]` by name
 = help: make `Old` a `dyn handler` and bind it before its `provide`: `with x = State[B] { provide { ... } }`
 = help: then provide it by name where it is needed: `with State[B] by x { ... }`
@@ -950,37 +957,132 @@ fn waiting_members() {
     );
 }
 
-/// `[intro.experimental]`: without the feature a `dyn handler` is E1109 with the help that enables
-/// it, and `dyn` and `provide` are names.
+/// E4303: opening a `dyn handler` names its setup or its `release`, and opening a member the form
+/// that declares it.
 #[test]
-fn without_the_feature() {
-    let src = r#"effect Reader { fn read() -> Int }
-effect Files {
-  handler Fixed: Reader
-  suspend dyn handler Open(path: String) -> Reader
+fn opening_that_waits() {
+    let declarations = "effect Clock { suspend fn sleep(n: Int) -> () }
+effect Reader { fn read() -> Int }
+effect Opens { suspend dyn handler Slow() -> Reader }
+";
+    let src = "dyn handler Waits(c: use Clock) -> Reader {
+  c.sleep(1)
+  provide { fn read() { 1 } }
 }
-dyn handler One() -> Reader { provide { fn read() { 1 } } }
-fn names(dyn: Int, provide: Int) -> Int { dyn + provide }
-"#;
-    let found = diagnostics("", "", src);
-    let help = "= help: enable it with `dyn-handler = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-dyn-handler`";
+dyn handler Ends(c: use Clock) -> Reader {
+  provide {
+    fn read() { 1 }
+    release { c.sleep(1) }
+  }
+}
+dyn handler Uses(c: use Clock, o: use Opens) -> Reader {
+  provide {
+    fn read() {
+      with Waits(c) { () }
+      with Ends(c) { () }
+      with r = o.Slow() { r.read() }
+    }
+  }
+}
+";
+    let found = diagnostics("", declarations, src);
+    let help = "= help: declare `read` as a `suspend fn` in the effect";
     let expected = [
-        "3:11 error[E1109]: a static `handler` member is experimental",
+        "14:12 error[E4303]: the setup of handler `Waits` may suspend, but operation `read` is not a `suspend fn`",
         help,
-        "4:11 error[E1109]: `dyn handler` is experimental",
+        "15:12 error[E4303]: the release of handler `Ends` may suspend, but operation `read` is not a `suspend fn`",
         help,
-        "6:1 error[E1109]: `dyn handler` is experimental",
-        help,
-        "6:31 error[E1109]: `provide` is experimental",
+        "16:16 error[E4303]: handler member `Slow` of `Opens` is a `suspend dyn handler` and may suspend, but operation `read` is not a `suspend fn`",
         help,
     ];
     assert_eq!(found, expected, "\n{}", found.join("\n"));
 }
 
+/// W4004 (`[effect.handler]`): the deprecated forms of a declaration, once for each. The inner
+/// handler that implements a member declared with parentheses is not reported.
+#[test]
+fn deprecated_declarations() {
+    let src = "effect Reader { fn read() -> Int }
+error Gone
+effect Files {
+  suspend handler Open(path: String): Reader fails Gone
+  handler Fixed: Reader
+}
+handler Conn[S](n: S): Reader {
+  init(n: S) { Self(n:) }
+  release { () }
+  fn read() { 1 }
+}
+handler Made: Reader {
+  init { Self }
+  fn read() { 1 }
+}
+handler Ends: Reader {
+  release { () }
+  fn read() { 1 }
+}
+handler Empty(): Reader { fn read() { 1 } }
+handler Static: Reader { fn read() { 1 } }
+handler Disk: Files {
+  handler Open(path: String): Reader {
+    init(path: String) { Self(path:) }
+    fn read() { 1 }
+  }
+  handler Fixed { fn read() { 1 } }
+}
+";
+    let found = diagnostics("", "", src);
+    let expected = [
+        "4:19 warning[W4004]: handler member `Open` with parentheses is deprecated",
+        "= help: write `suspend dyn handler Open(path: String) -> Reader fails Gone`",
+        "7:9 warning[W4004]: handler `Conn` with an `init` is deprecated",
+        "= help: write `dyn handler Conn[S](...) -> Reader`, with the operations and the `release` in its `provide`",
+        "12:9 warning[W4004]: handler `Made` with an `init` is deprecated",
+        "= help: write `dyn handler Made() -> Reader`, with the operations in its `provide`",
+        "16:9 warning[W4004]: handler `Ends` with a `release` is deprecated",
+        "= help: write `dyn handler Ends() -> Reader`, with the operations and the `release` in its `provide`",
+        "20:9 warning[W4004]: handler `Empty` with empty parentheses is deprecated",
+        "= help: write `handler Empty: Reader`",
+    ];
+    assert_eq!(found, expected, "\n{}", found.join("\n"));
+}
+
+/// W4005 (`[effect.handler]`): a handler member opened as an expression in an init. A `dyn handler`
+/// member there is E4106, which does not offer the init.
+#[test]
+fn deprecated_opening_in_an_init() {
+    let declarations = "effect Reader { fn read() -> Int }
+effect Files {
+  handler Plain(): Reader
+  dyn handler Open() -> Reader
+}
+";
+    let src = "handler One(r: use Reader): Reader {
+  init(fs: use Files) { Self(r: fs.Plain()) }
+  fn read() { self.r.read() }
+}
+handler Two(r: use Reader): Reader {
+  init(fs: use Files) { Self(r: fs.Open()) }
+  fn read() { self.r.read() }
+}
+";
+    let found = diagnostics("", declarations, src);
+    let found: Vec<_> = (found.iter())
+        .filter(|l| l.contains("W4005") || l.contains("E4106") || l.contains("with x ="))
+        .collect();
+    let expected = [
+        "2:33 warning[W4005]: opening handler member `Plain` in an `init` is deprecated",
+        "= help: open it in a `dyn handler`, around its `provide`: `with x = fs.Plain(...) { provide { ... } }`",
+        "6:36 error[E4106]: handler member `Open` can only be opened in `with`",
+        "= help: open it as an item of `with`: `with x = fs.Open(...) { ... }`",
+    ];
+    assert_eq!(found, expected);
+}
+
 /// `[error.fails]`: `Option.Missing` in the inferred E of a `pub dyn handler` is W3203.
 #[test]
 fn missing_in_a_public_signature() {
-    let manifest = "[experimental]\ndyn-handler = true\noption-error-operators = true\n";
+    let manifest = "[experimental]\noption-error-operators = true\n";
     let src = "pub dyn handler First(xs: List[Int]) -> Reader {
   x = xs.get(0)!
   provide { fn read() { x } }
@@ -1014,7 +1116,7 @@ dyn handler HBx(out: use Yield[Int, ()]) -> Reader {
 ";
     let help = "= help: yield the value at the end of the code inside the `with` instead";
     assert_eq!(
-        diagnostics("[experimental]\ndyn-handler = true\n", declarations, src),
+        diagnostics("", declarations, src),
         [
             "4:15 error[E4016]: a release cannot `yield`, but `release` of handler `HAx` may",
             help,
@@ -1263,7 +1365,7 @@ effect Nested { dyn handler Deep(path: String) -> Folder }
 ",
         ),
     ];
-    let run = |src| diagnostics("[experimental]\ndyn-handler = true\n", declarations, src);
+    let run = |src| diagnostics("", declarations, src);
     // `3:5 error[E4404]: ...`; an error may have no code (`error: ...`) or no place.
     let is_error = |l: &String| l.split(' ').take(2).any(|word| word.starts_with("error"));
     for (src, help, followed) in cases {
@@ -1333,7 +1435,7 @@ fn operation(body: &str) -> String {
 /// E4301 exactly where the help does not say so, and has no error where it does.
 #[track_caller]
 fn check_open(cases: Vec<(Alias, bool, String)>) {
-    let run = |src: &str| diagnostics("[experimental]\ndyn-handler = true\n", PROVIDERS, src);
+    let run = |src: &str| diagnostics("", PROVIDERS, src);
     let mut wrong = Vec::new();
     for ((alias, effect, member), provided, program) in cases {
         // The alias is declared before the item that it is written in, in the same body.
@@ -1677,11 +1779,7 @@ fn aliased_members_beside_uses_by_name() {
         "files <- Files\nf = || { with r = files.Open(\"a\") { r.read() } }\n_ = with Mem() { f() }\naudit()",
         "files <- Files\n_ = with Mem() { with r = files.Open(\"a\") { r.read() } }\naudit()",
     ] {
-        let found = diagnostics(
-            "[experimental]\ndyn-handler = true\n",
-            PROVIDERS,
-            &operation(body),
-        );
+        let found = diagnostics("", PROVIDERS, &operation(body));
         let at = found.iter().position(|l| l.contains("error[E4404]"));
         assert_eq!(
             at.and_then(|i| found.get(i + 1)).map(String::as_str),

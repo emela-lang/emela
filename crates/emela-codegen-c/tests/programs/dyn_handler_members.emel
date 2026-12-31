@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 # Handler members written as `dyn handler`s (`[effect.dyn-handler]`). The parts print what the same
 # programs with `handler` members print: `handler_member_capability_arguments`,
 # `handler_member_failure` and `handler_member_suspend`.

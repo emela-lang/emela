@@ -1723,18 +1723,17 @@ pub handler FileLog: Log {
 fn spec_dyn_handler() {
     let (program, _, diagnostics) = common::resolve_main(DYN_HANDLER_EXAMPLE);
     assert_eq!(diagnostics, []);
-    let types = emela_types::check_program(&program);
+    let types = crate::common::check_program(&program);
     let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
     assert!(found.is_empty(), "{found:?}");
 }
 
-/// `[fn.block]`: the example of `scoped with` (Experimental `scoped-with`), in a fn (補). It has no
+/// `[fn.block]`: the example of `scoped with`, in a fn (補). It has no
 /// diagnostics.
 #[test]
 fn spec_scoped_with() {
     let (program, _, diagnostics) = common::resolve_main(
-        "# experimental: scoped-with
-import Std.State.{State}
+        "import Std.State.{State}
 fn example() -> Int {
   scoped with hits = State(0)
   hits.update(|n| n + 1)
@@ -1744,7 +1743,7 @@ fn example() -> Int {
 ",
     );
     assert_eq!(diagnostics, []);
-    let types = emela_types::check_program(&program);
+    let types = crate::common::check_program(&program);
     let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
     assert!(found.is_empty(), "{found:?}");
 }
@@ -1762,13 +1761,12 @@ fn example() -> (String, String) {
 "##,
     );
     assert_eq!(diagnostics, []);
-    let types = emela_types::check_program(&program);
+    let types = crate::common::check_program(&program);
     let found: Vec<_> = types.diags.iter().map(|d| &d.kind).collect();
     assert!(found.is_empty(), "{found:?}");
 }
 
-const DYN_HANDLER_EXAMPLE: &str = r##"# experimental: dyn-handler
-error IoError
+const DYN_HANDLER_EXAMPLE: &str = r##"error IoError
 error BindError
 type Fd(n: Int)
 effect Logger { fn info(msg: String) -> () }

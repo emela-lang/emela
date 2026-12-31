@@ -1,4 +1,3 @@
-# experimental: dyn-handler
 dyn handler Disk() -> Files {
   provide {
     dyn handler Open(path) -> Reader + Writer fails Boom {

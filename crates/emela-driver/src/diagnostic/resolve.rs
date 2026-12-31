@@ -312,12 +312,10 @@ impl Diagnostic {
                 (Severity::Error, code::SELF_OUTSIDE, message.to_owned())
             }
             DiagnosticKind::MisplacedProvide => {
-                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
                 let message = emela_resolve::MISPLACED_PROVIDE.to_owned();
                 (Severity::Error, code::MISPLACED_PROVIDE, message)
             }
             DiagnosticKind::DynHandlerValue { handler } => {
-                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
                 help = Some(format!(
                     "open it as an item of `with`: `with {handler}(...) {{ ... }}`"
                 ));
@@ -328,9 +326,25 @@ impl Diagnostic {
                 )
             }
             DiagnosticKind::SecondRelease => {
-                note = Some(crate::diagnostic::DYN_HANDLER_NOTE.to_owned());
                 let message = emela_resolve::SECOND_RELEASE.to_owned();
                 (Severity::Error, code::SECOND_RELEASE, message)
+            }
+            DiagnosticKind::DeprecatedHandler { form, head, .. } => {
+                use emela_resolve::DeprecatedForm::*;
+                help = Some(match form {
+                    EmptyParens | Member => format!("write `{head}`"),
+                    Init { release: false } | Fields { release: false } => {
+                        format!("write `{head}`, with the operations in its `provide`")
+                    }
+                    Init { release: true } | Fields { release: true } | Release => format!(
+                        "write `{head}`, with the operations and the `release` in its `provide`"
+                    ),
+                });
+                (
+                    Severity::Warning,
+                    code::DEPRECATED_HANDLER,
+                    diagnostic.kind.to_string(),
+                )
             }
             DiagnosticKind::SelfValueOutside => {
                 help = Some(

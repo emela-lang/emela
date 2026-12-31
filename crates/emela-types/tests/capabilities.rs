@@ -732,7 +732,7 @@ error Bad(at: {field})
         );
         let (p, _, errors) = crate::common::resolve_main(&src);
         assert_eq!(errors, [], "{field}");
-        let types = emela_types::check_program_with(&p, &emela_types::CheckOptions::default());
+        let types = crate::common::check_program_with(&p, &emela_types::CheckOptions::default());
         let found: Vec<_> = types
             .diags
             .iter()
@@ -818,7 +818,7 @@ fn caught() {
 "#,
     );
     assert_eq!(errors, []);
-    let types = emela_types::check_program_with(&p, &emela_types::CheckOptions::default());
+    let types = crate::common::check_program_with(&p, &emela_types::CheckOptions::default());
     assert_eq!(types.diags.len(), 1, "{:?}", types.diags);
     assert!(matches!(
         types.diags[0].kind,

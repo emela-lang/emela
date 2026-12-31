@@ -10,7 +10,7 @@ use crate::common;
 
 use std::fmt::Write;
 
-use emela_types::check_program;
+use crate::common::check_program;
 
 use common::{render_bodies, resolve_main};
 

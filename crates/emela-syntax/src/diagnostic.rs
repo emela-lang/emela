@@ -58,13 +58,6 @@ pub enum DiagnosticCode {
     /// at `ensure`: the grammar has no such statement there (`[intro.experimental]`,
     /// `[diag.list]`). The driver adds the note of the feature and the help that enables it.
     DisabledEnsure,
-    /// `dyn handler`, `provide { ... }` or a static `handler` member in a module that does not
-    /// enable the experimental feature `dyn-handler` (`[effect.dyn-handler]`, `[diag.list]`), as
-    /// [`Self::DisabledEnsure`].
-    DisabledDynHandler,
-    /// A `scoped with` in a module that does not enable the experimental feature `scoped-with`, at
-    /// `scoped` (`[fn.block]`, `[diag.list]`), as [`Self::DisabledEnsure`].
-    DisabledScopedWith,
     /// The `=` of a default value in a module that does not enable the experimental feature
     /// `default-arguments` (`[fn.args]`, `[diag.list]`), as [`Self::DisabledEnsure`].
     DisabledDefaultValue,
@@ -138,8 +131,8 @@ pub enum DiagnosticCode {
     /// An ensure statement as the last statement of its block, which has no rest (Experimental
     /// `ensure`, `[fn.ensure]`).
     EnsureWithoutRest,
-    /// A `scoped with` as the last statement of its block, which has no body (Experimental
-    /// `scoped-with`, `[fn.block]`).
+    /// A `scoped with` as the last statement of its block, which has no body
+    /// (`[fn.block]`).
     ScopedWithWithoutRest,
     /// A character that cannot be written in the text of markup or in a tag (Experimental
     /// `markup`, `[grammar.markup]`).
@@ -175,10 +168,7 @@ impl DiagnosticCode {
             Self::InterpolationInPattern => "E1105",
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
-            Self::ExpectedStatementEnd
-            | Self::DisabledEnsure
-            | Self::DisabledDynHandler
-            | Self::DisabledScopedWith => "E1109",
+            Self::ExpectedStatementEnd | Self::DisabledEnsure => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",
             Self::ImportAfterDeclaration => "E1201",

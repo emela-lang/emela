@@ -1124,9 +1124,9 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
-    /// The `scoped with` statements that a [`ExprKind::With`] was written as (Experimental
-    /// `scoped-with`, `[fn.block]`): the expression → the range of the statement, after which its
-    /// names are visible. The span of the expression goes on to the end of its body.
+    /// The `scoped with` statements that a [`ExprKind::With`] was written as (`[fn.block]`):
+    /// the expression → the range of the statement, after which its names are visible. The span of
+    /// the expression goes on to the end of its body.
     pub scoped_withs: ArenaMap<ExprId, TextRange>,
     /// The left side of a binding, or the pattern of an ensure statement → the expressions in it
     /// that are no patterns (E1111), without those inside another one. A line that is being

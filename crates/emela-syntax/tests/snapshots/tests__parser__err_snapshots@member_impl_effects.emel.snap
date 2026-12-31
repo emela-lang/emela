@@ -3,385 +3,383 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/member_impl_effects.emel
 ---
-ROOT@0..567
-  COMMENT@0..27 "# experimental: dyn-handler"
-  NEWLINE@27..28 "\n"
-  HANDLER_DECL@28..566
-    DYN_MARK@28..31
-      LOWER_NAME@28..31 "dyn"
-    WHITESPACE@31..32 " "
-    HANDLER_KW@32..39 "handler"
-    WHITESPACE@39..40 " "
-    TYPE_NAME@40..44 "Disk"
-    PARAM_LIST@44..46
-      L_PAREN@44..45 "("
-      R_PAREN@45..46 ")"
-    WHITESPACE@46..47 " "
-    THIN_ARROW@47..49 "->"
-    WHITESPACE@49..50 " "
-    HANDLER_EFFECT@50..55
-      PATH@50..55
-        TYPE_NAME@50..55 "Files"
-    WHITESPACE@55..56 " "
-    BLOCK_EXPR@56..566
-      L_BRACE@56..57 "{"
-      NEWLINE@57..58 "\n"
-      WHITESPACE@58..60 "  "
-      PROVIDE_EXPR@60..564
-        PROVIDE_KW@60..67 "provide"
-        WHITESPACE@67..68 " "
-        ITEM_LIST@68..564
-          L_BRACE@68..69 "{"
-          NEWLINE@69..70 "\n"
-          WHITESPACE@70..74 "    "
-          HANDLER_DECL@74..168
-            DYN_MARK@74..77
-              LOWER_NAME@74..77 "dyn"
-            WHITESPACE@77..78 " "
-            HANDLER_KW@78..85 "handler"
-            WHITESPACE@85..86 " "
-            TYPE_NAME@86..90 "Open"
-            PARAM_LIST@90..96
-              L_PAREN@90..91 "("
-              PARAM@91..95
-                LOWER_NAME@91..95 "path"
-              R_PAREN@95..96 ")"
-            WHITESPACE@96..97 " "
-            ERROR@97..126
-              THIN_ARROW@97..99 "->"
-              WHITESPACE@99..100 " "
-              HANDLER_EFFECT@100..106
-                PATH@100..106
-                  TYPE_NAME@100..106 "Reader"
-              WHITESPACE@106..107 " "
-              PLUS@107..108 "+"
-              WHITESPACE@108..109 " "
-              HANDLER_EFFECT@109..115
-                PATH@109..115
-                  TYPE_NAME@109..115 "Writer"
-              WHITESPACE@115..116 " "
-              FAILS_CLAUSE@116..126
-                LOWER_NAME@116..121 "fails"
-                WHITESPACE@121..122 " "
-                ERROR_SET@122..126
-                  PATH@122..126
-                    TYPE_NAME@122..126 "Boom"
-            WHITESPACE@126..127 " "
-            BLOCK_EXPR@127..168
-              L_BRACE@127..128 "{"
-              NEWLINE@128..129 "\n"
-              WHITESPACE@129..135 "      "
-              PROVIDE_EXPR@135..162
-                PROVIDE_KW@135..142 "provide"
-                WHITESPACE@142..143 " "
-                ITEM_LIST@143..162
-                  L_BRACE@143..144 "{"
-                  WHITESPACE@144..145 " "
-                  FN_DECL@145..160
-                    FN_KW@145..147 "fn"
-                    WHITESPACE@147..148 " "
-                    LOWER_NAME@148..152 "read"
-                    PARAM_LIST@152..154
-                      L_PAREN@152..153 "("
-                      R_PAREN@153..154 ")"
-                    WHITESPACE@154..155 " "
-                    BLOCK_EXPR@155..160
-                      L_BRACE@155..156 "{"
-                      WHITESPACE@156..157 " "
-                      LITERAL@157..158
-                        INT@157..158 "1"
-                      WHITESPACE@158..159 " "
-                      R_BRACE@159..160 "}"
-                  WHITESPACE@160..161 " "
-                  R_BRACE@161..162 "}"
-              NEWLINE@162..163 "\n"
-              WHITESPACE@163..167 "    "
-              R_BRACE@167..168 "}"
-          NEWLINE@168..169 "\n"
-          WHITESPACE@169..173 "    "
-          HANDLER_DECL@173..245
-            DYN_MARK@173..176
-              LOWER_NAME@173..176 "dyn"
-            WHITESPACE@176..177 " "
-            HANDLER_KW@177..184 "handler"
-            WHITESPACE@184..185 " "
-            TYPE_NAME@185..189 "Copy"
-            PARAM_LIST@189..195
-              L_PAREN@189..190 "("
-              PARAM@190..194
-                LOWER_NAME@190..194 "path"
-              R_PAREN@194..195 ")"
-            ERROR@195..203
-              COLON@195..196 ":"
-              WHITESPACE@196..197 " "
-              HANDLER_EFFECT@197..203
-                PATH@197..203
-                  TYPE_NAME@197..203 "Reader"
-            WHITESPACE@203..204 " "
-            BLOCK_EXPR@204..245
-              L_BRACE@204..205 "{"
-              NEWLINE@205..206 "\n"
-              WHITESPACE@206..212 "      "
-              PROVIDE_EXPR@212..239
-                PROVIDE_KW@212..219 "provide"
-                WHITESPACE@219..220 " "
-                ITEM_LIST@220..239
-                  L_BRACE@220..221 "{"
-                  WHITESPACE@221..222 " "
-                  FN_DECL@222..237
-                    FN_KW@222..224 "fn"
-                    WHITESPACE@224..225 " "
-                    LOWER_NAME@225..229 "read"
-                    PARAM_LIST@229..231
-                      L_PAREN@229..230 "("
-                      R_PAREN@230..231 ")"
-                    WHITESPACE@231..232 " "
-                    BLOCK_EXPR@232..237
-                      L_BRACE@232..233 "{"
-                      WHITESPACE@233..234 " "
-                      LITERAL@234..235
-                        INT@234..235 "1"
-                      WHITESPACE@235..236 " "
-                      R_BRACE@236..237 "}"
-                  WHITESPACE@237..238 " "
-                  R_BRACE@238..239 "}"
-              NEWLINE@239..240 "\n"
-              WHITESPACE@240..244 "    "
-              R_BRACE@244..245 "}"
-          NEWLINE@245..246 "\n"
-          WHITESPACE@246..250 "    "
-          HANDLER_DECL@250..325
-            DYN_MARK@250..253
-              LOWER_NAME@250..253 "dyn"
-            WHITESPACE@253..254 " "
-            HANDLER_KW@254..261 "handler"
-            WHITESPACE@261..262 " "
-            TYPE_NAME@262..266 "Move"
-            PARAM_LIST@266..272
-              L_PAREN@266..267 "("
-              PARAM@267..271
-                LOWER_NAME@267..271 "path"
-              R_PAREN@271..272 ")"
-            WHITESPACE@272..273 " "
-            ERROR@273..283
-              FAILS_CLAUSE@273..283
-                LOWER_NAME@273..278 "fails"
-                WHITESPACE@278..279 " "
-                ERROR_SET@279..283
-                  PATH@279..283
-                    TYPE_NAME@279..283 "Boom"
-            WHITESPACE@283..284 " "
-            BLOCK_EXPR@284..325
-              L_BRACE@284..285 "{"
-              NEWLINE@285..286 "\n"
-              WHITESPACE@286..292 "      "
-              PROVIDE_EXPR@292..319
-                PROVIDE_KW@292..299 "provide"
-                WHITESPACE@299..300 " "
-                ITEM_LIST@300..319
-                  L_BRACE@300..301 "{"
-                  WHITESPACE@301..302 " "
-                  FN_DECL@302..317
-                    FN_KW@302..304 "fn"
-                    WHITESPACE@304..305 " "
-                    LOWER_NAME@305..309 "read"
-                    PARAM_LIST@309..311
-                      L_PAREN@309..310 "("
-                      R_PAREN@310..311 ")"
-                    WHITESPACE@311..312 " "
-                    BLOCK_EXPR@312..317
-                      L_BRACE@312..313 "{"
-                      WHITESPACE@313..314 " "
-                      LITERAL@314..315
-                        INT@314..315 "1"
-                      WHITESPACE@315..316 " "
-                      R_BRACE@316..317 "}"
-                  WHITESPACE@317..318 " "
-                  R_BRACE@318..319 "}"
-              NEWLINE@319..320 "\n"
-              WHITESPACE@320..324 "    "
-              R_BRACE@324..325 "}"
-          NEWLINE@325..326 "\n"
-          WHITESPACE@326..330 "    "
-          HANDLER_DECL@330..397
-            DYN_MARK@330..333
-              LOWER_NAME@330..333 "dyn"
-            WHITESPACE@333..334 " "
-            HANDLER_KW@334..341 "handler"
-            WHITESPACE@341..342 " "
-            TYPE_NAME@342..346 "Bare"
-            PARAM_LIST@346..352
-              L_PAREN@346..347 "("
-              PARAM@347..351
-                LOWER_NAME@347..351 "path"
-              R_PAREN@351..352 ")"
-            WHITESPACE@352..353 " "
-            ERROR@353..355
-              THIN_ARROW@353..355 "->"
-            WHITESPACE@355..356 " "
-            BLOCK_EXPR@356..397
-              L_BRACE@356..357 "{"
-              NEWLINE@357..358 "\n"
-              WHITESPACE@358..364 "      "
-              PROVIDE_EXPR@364..391
-                PROVIDE_KW@364..371 "provide"
-                WHITESPACE@371..372 " "
-                ITEM_LIST@372..391
-                  L_BRACE@372..373 "{"
-                  WHITESPACE@373..374 " "
-                  FN_DECL@374..389
-                    FN_KW@374..376 "fn"
-                    WHITESPACE@376..377 " "
-                    LOWER_NAME@377..381 "read"
-                    PARAM_LIST@381..383
-                      L_PAREN@381..382 "("
-                      R_PAREN@382..383 ")"
-                    WHITESPACE@383..384 " "
-                    BLOCK_EXPR@384..389
-                      L_BRACE@384..385 "{"
-                      WHITESPACE@385..386 " "
-                      LITERAL@386..387
-                        INT@386..387 "1"
-                      WHITESPACE@387..388 " "
-                      R_BRACE@388..389 "}"
-                  WHITESPACE@389..390 " "
-                  R_BRACE@390..391 "}"
-              NEWLINE@391..392 "\n"
-              WHITESPACE@392..396 "    "
-              R_BRACE@396..397 "}"
-          NEWLINE@397..398 "\n"
-          WHITESPACE@398..402 "    "
-          HANDLER_DECL@402..443
-            HANDLER_KW@402..409 "handler"
-            WHITESPACE@409..410 " "
-            TYPE_NAME@410..415 "Fixed"
-            ERROR@415..423
-              COLON@415..416 ":"
-              WHITESPACE@416..417 " "
-              HANDLER_EFFECT@417..423
-                PATH@417..423
-                  TYPE_NAME@417..423 "Reader"
-            WHITESPACE@423..424 " "
-            ITEM_LIST@424..443
-              L_BRACE@424..425 "{"
-              WHITESPACE@425..426 " "
-              FN_DECL@426..441
-                FN_KW@426..428 "fn"
-                WHITESPACE@428..429 " "
-                LOWER_NAME@429..433 "read"
-                PARAM_LIST@433..435
-                  L_PAREN@433..434 "("
-                  R_PAREN@434..435 ")"
-                WHITESPACE@435..436 " "
-                BLOCK_EXPR@436..441
-                  L_BRACE@436..437 "{"
-                  WHITESPACE@437..438 " "
-                  LITERAL@438..439
-                    INT@438..439 "1"
-                  WHITESPACE@439..440 " "
-                  R_BRACE@440..441 "}"
-              WHITESPACE@441..442 " "
-              R_BRACE@442..443 "}"
-          NEWLINE@443..444 "\n"
-          WHITESPACE@444..448 "    "
-          HANDLER_DECL@448..491
-            HANDLER_KW@448..455 "handler"
-            WHITESPACE@455..456 " "
-            TYPE_NAME@456..461 "Other"
-            WHITESPACE@461..462 " "
-            ERROR@462..471
-              THIN_ARROW@462..464 "->"
-              WHITESPACE@464..465 " "
-              HANDLER_EFFECT@465..471
-                PATH@465..471
-                  TYPE_NAME@465..471 "Reader"
-            WHITESPACE@471..472 " "
-            ITEM_LIST@472..491
-              L_BRACE@472..473 "{"
-              WHITESPACE@473..474 " "
-              FN_DECL@474..489
-                FN_KW@474..476 "fn"
-                WHITESPACE@476..477 " "
-                LOWER_NAME@477..481 "read"
-                PARAM_LIST@481..483
-                  L_PAREN@481..482 "("
-                  R_PAREN@482..483 ")"
-                WHITESPACE@483..484 " "
-                BLOCK_EXPR@484..489
-                  L_BRACE@484..485 "{"
-                  WHITESPACE@485..486 " "
-                  LITERAL@486..487
-                    INT@486..487 "1"
-                  WHITESPACE@487..488 " "
-                  R_BRACE@488..489 "}"
-              WHITESPACE@489..490 " "
-              R_BRACE@490..491 "}"
-          NEWLINE@491..492 "\n"
-          WHITESPACE@492..496 "    "
-          HANDLER_DECL@496..540
-            HANDLER_KW@496..503 "handler"
-            WHITESPACE@503..504 " "
-            TYPE_NAME@504..509 "Third"
-            WHITESPACE@509..510 " "
-            ERROR@510..520
-              FAILS_CLAUSE@510..520
-                LOWER_NAME@510..515 "fails"
-                WHITESPACE@515..516 " "
-                ERROR_SET@516..520
-                  PATH@516..520
-                    TYPE_NAME@516..520 "Boom"
-            WHITESPACE@520..521 " "
-            ITEM_LIST@521..540
-              L_BRACE@521..522 "{"
-              WHITESPACE@522..523 " "
-              FN_DECL@523..538
-                FN_KW@523..525 "fn"
-                WHITESPACE@525..526 " "
-                LOWER_NAME@526..530 "read"
-                PARAM_LIST@530..532
-                  L_PAREN@530..531 "("
-                  R_PAREN@531..532 ")"
-                WHITESPACE@532..533 " "
-                BLOCK_EXPR@533..538
-                  L_BRACE@533..534 "{"
-                  WHITESPACE@534..535 " "
-                  LITERAL@535..536
-                    INT@535..536 "1"
-                  WHITESPACE@536..537 " "
-                  R_BRACE@537..538 "}"
-              WHITESPACE@538..539 " "
-              R_BRACE@539..540 "}"
-          NEWLINE@540..541 "\n"
-          WHITESPACE@541..545 "    "
-          FN_DECL@545..560
-            FN_KW@545..547 "fn"
-            WHITESPACE@547..548 " "
-            LOWER_NAME@548..552 "last"
-            PARAM_LIST@552..554
-              L_PAREN@552..553 "("
-              R_PAREN@553..554 ")"
-            WHITESPACE@554..555 " "
-            BLOCK_EXPR@555..560
-              L_BRACE@555..556 "{"
-              WHITESPACE@556..557 " "
-              LITERAL@557..558
-                INT@557..558 "1"
-              WHITESPACE@558..559 " "
-              R_BRACE@559..560 "}"
-          NEWLINE@560..561 "\n"
-          WHITESPACE@561..563 "  "
-          R_BRACE@563..564 "}"
-      NEWLINE@564..565 "\n"
-      R_BRACE@565..566 "}"
-  NEWLINE@566..567 "\n"
-error[E1101]@97..99: expected `{`
+ROOT@0..539
+  HANDLER_DECL@0..538
+    DYN_MARK@0..3
+      LOWER_NAME@0..3 "dyn"
+    WHITESPACE@3..4 " "
+    HANDLER_KW@4..11 "handler"
+    WHITESPACE@11..12 " "
+    TYPE_NAME@12..16 "Disk"
+    PARAM_LIST@16..18
+      L_PAREN@16..17 "("
+      R_PAREN@17..18 ")"
+    WHITESPACE@18..19 " "
+    THIN_ARROW@19..21 "->"
+    WHITESPACE@21..22 " "
+    HANDLER_EFFECT@22..27
+      PATH@22..27
+        TYPE_NAME@22..27 "Files"
+    WHITESPACE@27..28 " "
+    BLOCK_EXPR@28..538
+      L_BRACE@28..29 "{"
+      NEWLINE@29..30 "\n"
+      WHITESPACE@30..32 "  "
+      PROVIDE_EXPR@32..536
+        PROVIDE_KW@32..39 "provide"
+        WHITESPACE@39..40 " "
+        ITEM_LIST@40..536
+          L_BRACE@40..41 "{"
+          NEWLINE@41..42 "\n"
+          WHITESPACE@42..46 "    "
+          HANDLER_DECL@46..140
+            DYN_MARK@46..49
+              LOWER_NAME@46..49 "dyn"
+            WHITESPACE@49..50 " "
+            HANDLER_KW@50..57 "handler"
+            WHITESPACE@57..58 " "
+            TYPE_NAME@58..62 "Open"
+            PARAM_LIST@62..68
+              L_PAREN@62..63 "("
+              PARAM@63..67
+                LOWER_NAME@63..67 "path"
+              R_PAREN@67..68 ")"
+            WHITESPACE@68..69 " "
+            ERROR@69..98
+              THIN_ARROW@69..71 "->"
+              WHITESPACE@71..72 " "
+              HANDLER_EFFECT@72..78
+                PATH@72..78
+                  TYPE_NAME@72..78 "Reader"
+              WHITESPACE@78..79 " "
+              PLUS@79..80 "+"
+              WHITESPACE@80..81 " "
+              HANDLER_EFFECT@81..87
+                PATH@81..87
+                  TYPE_NAME@81..87 "Writer"
+              WHITESPACE@87..88 " "
+              FAILS_CLAUSE@88..98
+                LOWER_NAME@88..93 "fails"
+                WHITESPACE@93..94 " "
+                ERROR_SET@94..98
+                  PATH@94..98
+                    TYPE_NAME@94..98 "Boom"
+            WHITESPACE@98..99 " "
+            BLOCK_EXPR@99..140
+              L_BRACE@99..100 "{"
+              NEWLINE@100..101 "\n"
+              WHITESPACE@101..107 "      "
+              PROVIDE_EXPR@107..134
+                PROVIDE_KW@107..114 "provide"
+                WHITESPACE@114..115 " "
+                ITEM_LIST@115..134
+                  L_BRACE@115..116 "{"
+                  WHITESPACE@116..117 " "
+                  FN_DECL@117..132
+                    FN_KW@117..119 "fn"
+                    WHITESPACE@119..120 " "
+                    LOWER_NAME@120..124 "read"
+                    PARAM_LIST@124..126
+                      L_PAREN@124..125 "("
+                      R_PAREN@125..126 ")"
+                    WHITESPACE@126..127 " "
+                    BLOCK_EXPR@127..132
+                      L_BRACE@127..128 "{"
+                      WHITESPACE@128..129 " "
+                      LITERAL@129..130
+                        INT@129..130 "1"
+                      WHITESPACE@130..131 " "
+                      R_BRACE@131..132 "}"
+                  WHITESPACE@132..133 " "
+                  R_BRACE@133..134 "}"
+              NEWLINE@134..135 "\n"
+              WHITESPACE@135..139 "    "
+              R_BRACE@139..140 "}"
+          NEWLINE@140..141 "\n"
+          WHITESPACE@141..145 "    "
+          HANDLER_DECL@145..217
+            DYN_MARK@145..148
+              LOWER_NAME@145..148 "dyn"
+            WHITESPACE@148..149 " "
+            HANDLER_KW@149..156 "handler"
+            WHITESPACE@156..157 " "
+            TYPE_NAME@157..161 "Copy"
+            PARAM_LIST@161..167
+              L_PAREN@161..162 "("
+              PARAM@162..166
+                LOWER_NAME@162..166 "path"
+              R_PAREN@166..167 ")"
+            ERROR@167..175
+              COLON@167..168 ":"
+              WHITESPACE@168..169 " "
+              HANDLER_EFFECT@169..175
+                PATH@169..175
+                  TYPE_NAME@169..175 "Reader"
+            WHITESPACE@175..176 " "
+            BLOCK_EXPR@176..217
+              L_BRACE@176..177 "{"
+              NEWLINE@177..178 "\n"
+              WHITESPACE@178..184 "      "
+              PROVIDE_EXPR@184..211
+                PROVIDE_KW@184..191 "provide"
+                WHITESPACE@191..192 " "
+                ITEM_LIST@192..211
+                  L_BRACE@192..193 "{"
+                  WHITESPACE@193..194 " "
+                  FN_DECL@194..209
+                    FN_KW@194..196 "fn"
+                    WHITESPACE@196..197 " "
+                    LOWER_NAME@197..201 "read"
+                    PARAM_LIST@201..203
+                      L_PAREN@201..202 "("
+                      R_PAREN@202..203 ")"
+                    WHITESPACE@203..204 " "
+                    BLOCK_EXPR@204..209
+                      L_BRACE@204..205 "{"
+                      WHITESPACE@205..206 " "
+                      LITERAL@206..207
+                        INT@206..207 "1"
+                      WHITESPACE@207..208 " "
+                      R_BRACE@208..209 "}"
+                  WHITESPACE@209..210 " "
+                  R_BRACE@210..211 "}"
+              NEWLINE@211..212 "\n"
+              WHITESPACE@212..216 "    "
+              R_BRACE@216..217 "}"
+          NEWLINE@217..218 "\n"
+          WHITESPACE@218..222 "    "
+          HANDLER_DECL@222..297
+            DYN_MARK@222..225
+              LOWER_NAME@222..225 "dyn"
+            WHITESPACE@225..226 " "
+            HANDLER_KW@226..233 "handler"
+            WHITESPACE@233..234 " "
+            TYPE_NAME@234..238 "Move"
+            PARAM_LIST@238..244
+              L_PAREN@238..239 "("
+              PARAM@239..243
+                LOWER_NAME@239..243 "path"
+              R_PAREN@243..244 ")"
+            WHITESPACE@244..245 " "
+            ERROR@245..255
+              FAILS_CLAUSE@245..255
+                LOWER_NAME@245..250 "fails"
+                WHITESPACE@250..251 " "
+                ERROR_SET@251..255
+                  PATH@251..255
+                    TYPE_NAME@251..255 "Boom"
+            WHITESPACE@255..256 " "
+            BLOCK_EXPR@256..297
+              L_BRACE@256..257 "{"
+              NEWLINE@257..258 "\n"
+              WHITESPACE@258..264 "      "
+              PROVIDE_EXPR@264..291
+                PROVIDE_KW@264..271 "provide"
+                WHITESPACE@271..272 " "
+                ITEM_LIST@272..291
+                  L_BRACE@272..273 "{"
+                  WHITESPACE@273..274 " "
+                  FN_DECL@274..289
+                    FN_KW@274..276 "fn"
+                    WHITESPACE@276..277 " "
+                    LOWER_NAME@277..281 "read"
+                    PARAM_LIST@281..283
+                      L_PAREN@281..282 "("
+                      R_PAREN@282..283 ")"
+                    WHITESPACE@283..284 " "
+                    BLOCK_EXPR@284..289
+                      L_BRACE@284..285 "{"
+                      WHITESPACE@285..286 " "
+                      LITERAL@286..287
+                        INT@286..287 "1"
+                      WHITESPACE@287..288 " "
+                      R_BRACE@288..289 "}"
+                  WHITESPACE@289..290 " "
+                  R_BRACE@290..291 "}"
+              NEWLINE@291..292 "\n"
+              WHITESPACE@292..296 "    "
+              R_BRACE@296..297 "}"
+          NEWLINE@297..298 "\n"
+          WHITESPACE@298..302 "    "
+          HANDLER_DECL@302..369
+            DYN_MARK@302..305
+              LOWER_NAME@302..305 "dyn"
+            WHITESPACE@305..306 " "
+            HANDLER_KW@306..313 "handler"
+            WHITESPACE@313..314 " "
+            TYPE_NAME@314..318 "Bare"
+            PARAM_LIST@318..324
+              L_PAREN@318..319 "("
+              PARAM@319..323
+                LOWER_NAME@319..323 "path"
+              R_PAREN@323..324 ")"
+            WHITESPACE@324..325 " "
+            ERROR@325..327
+              THIN_ARROW@325..327 "->"
+            WHITESPACE@327..328 " "
+            BLOCK_EXPR@328..369
+              L_BRACE@328..329 "{"
+              NEWLINE@329..330 "\n"
+              WHITESPACE@330..336 "      "
+              PROVIDE_EXPR@336..363
+                PROVIDE_KW@336..343 "provide"
+                WHITESPACE@343..344 " "
+                ITEM_LIST@344..363
+                  L_BRACE@344..345 "{"
+                  WHITESPACE@345..346 " "
+                  FN_DECL@346..361
+                    FN_KW@346..348 "fn"
+                    WHITESPACE@348..349 " "
+                    LOWER_NAME@349..353 "read"
+                    PARAM_LIST@353..355
+                      L_PAREN@353..354 "("
+                      R_PAREN@354..355 ")"
+                    WHITESPACE@355..356 " "
+                    BLOCK_EXPR@356..361
+                      L_BRACE@356..357 "{"
+                      WHITESPACE@357..358 " "
+                      LITERAL@358..359
+                        INT@358..359 "1"
+                      WHITESPACE@359..360 " "
+                      R_BRACE@360..361 "}"
+                  WHITESPACE@361..362 " "
+                  R_BRACE@362..363 "}"
+              NEWLINE@363..364 "\n"
+              WHITESPACE@364..368 "    "
+              R_BRACE@368..369 "}"
+          NEWLINE@369..370 "\n"
+          WHITESPACE@370..374 "    "
+          HANDLER_DECL@374..415
+            HANDLER_KW@374..381 "handler"
+            WHITESPACE@381..382 " "
+            TYPE_NAME@382..387 "Fixed"
+            ERROR@387..395
+              COLON@387..388 ":"
+              WHITESPACE@388..389 " "
+              HANDLER_EFFECT@389..395
+                PATH@389..395
+                  TYPE_NAME@389..395 "Reader"
+            WHITESPACE@395..396 " "
+            ITEM_LIST@396..415
+              L_BRACE@396..397 "{"
+              WHITESPACE@397..398 " "
+              FN_DECL@398..413
+                FN_KW@398..400 "fn"
+                WHITESPACE@400..401 " "
+                LOWER_NAME@401..405 "read"
+                PARAM_LIST@405..407
+                  L_PAREN@405..406 "("
+                  R_PAREN@406..407 ")"
+                WHITESPACE@407..408 " "
+                BLOCK_EXPR@408..413
+                  L_BRACE@408..409 "{"
+                  WHITESPACE@409..410 " "
+                  LITERAL@410..411
+                    INT@410..411 "1"
+                  WHITESPACE@411..412 " "
+                  R_BRACE@412..413 "}"
+              WHITESPACE@413..414 " "
+              R_BRACE@414..415 "}"
+          NEWLINE@415..416 "\n"
+          WHITESPACE@416..420 "    "
+          HANDLER_DECL@420..463
+            HANDLER_KW@420..427 "handler"
+            WHITESPACE@427..428 " "
+            TYPE_NAME@428..433 "Other"
+            WHITESPACE@433..434 " "
+            ERROR@434..443
+              THIN_ARROW@434..436 "->"
+              WHITESPACE@436..437 " "
+              HANDLER_EFFECT@437..443
+                PATH@437..443
+                  TYPE_NAME@437..443 "Reader"
+            WHITESPACE@443..444 " "
+            ITEM_LIST@444..463
+              L_BRACE@444..445 "{"
+              WHITESPACE@445..446 " "
+              FN_DECL@446..461
+                FN_KW@446..448 "fn"
+                WHITESPACE@448..449 " "
+                LOWER_NAME@449..453 "read"
+                PARAM_LIST@453..455
+                  L_PAREN@453..454 "("
+                  R_PAREN@454..455 ")"
+                WHITESPACE@455..456 " "
+                BLOCK_EXPR@456..461
+                  L_BRACE@456..457 "{"
+                  WHITESPACE@457..458 " "
+                  LITERAL@458..459
+                    INT@458..459 "1"
+                  WHITESPACE@459..460 " "
+                  R_BRACE@460..461 "}"
+              WHITESPACE@461..462 " "
+              R_BRACE@462..463 "}"
+          NEWLINE@463..464 "\n"
+          WHITESPACE@464..468 "    "
+          HANDLER_DECL@468..512
+            HANDLER_KW@468..475 "handler"
+            WHITESPACE@475..476 " "
+            TYPE_NAME@476..481 "Third"
+            WHITESPACE@481..482 " "
+            ERROR@482..492
+              FAILS_CLAUSE@482..492
+                LOWER_NAME@482..487 "fails"
+                WHITESPACE@487..488 " "
+                ERROR_SET@488..492
+                  PATH@488..492
+                    TYPE_NAME@488..492 "Boom"
+            WHITESPACE@492..493 " "
+            ITEM_LIST@493..512
+              L_BRACE@493..494 "{"
+              WHITESPACE@494..495 " "
+              FN_DECL@495..510
+                FN_KW@495..497 "fn"
+                WHITESPACE@497..498 " "
+                LOWER_NAME@498..502 "read"
+                PARAM_LIST@502..504
+                  L_PAREN@502..503 "("
+                  R_PAREN@503..504 ")"
+                WHITESPACE@504..505 " "
+                BLOCK_EXPR@505..510
+                  L_BRACE@505..506 "{"
+                  WHITESPACE@506..507 " "
+                  LITERAL@507..508
+                    INT@507..508 "1"
+                  WHITESPACE@508..509 " "
+                  R_BRACE@509..510 "}"
+              WHITESPACE@510..511 " "
+              R_BRACE@511..512 "}"
+          NEWLINE@512..513 "\n"
+          WHITESPACE@513..517 "    "
+          FN_DECL@517..532
+            FN_KW@517..519 "fn"
+            WHITESPACE@519..520 " "
+            LOWER_NAME@520..524 "last"
+            PARAM_LIST@524..526
+              L_PAREN@524..525 "("
+              R_PAREN@525..526 ")"
+            WHITESPACE@526..527 " "
+            BLOCK_EXPR@527..532
+              L_BRACE@527..528 "{"
+              WHITESPACE@528..529 " "
+              LITERAL@529..530
+                INT@529..530 "1"
+              WHITESPACE@530..531 " "
+              R_BRACE@531..532 "}"
+          NEWLINE@532..533 "\n"
+          WHITESPACE@533..535 "  "
+          R_BRACE@535..536 "}"
+      NEWLINE@536..537 "\n"
+      R_BRACE@537..538 "}"
+  NEWLINE@538..539 "\n"
+error[E1101]@69..71: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
-error[E1101]@195..196: expected `{`
+error[E1101]@167..168: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
-error[E1101]@273..278: expected `{`
+error[E1101]@245..250: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
-error[E1101]@353..355: expected `{`
+error[E1101]@325..327: expected `{`
   = help: leave out the effects and `fails` here; the declaration of the member has them
-error[E1101]@402..409: write `handler M { ... }` or `dyn handler M(...) { ... }` here
-error[E1101]@448..455: write `handler M { ... }` or `dyn handler M(...) { ... }` here
-error[E1101]@496..503: write `handler M { ... }` or `dyn handler M(...) { ... }` here
+error[E1101]@374..381: write `handler M { ... }` or `dyn handler M(...) { ... }` here
+error[E1101]@420..427: write `handler M { ... }` or `dyn handler M(...) { ... }` here
+error[E1101]@468..475: write `handler M { ... }` or `dyn handler M(...) { ... }` here

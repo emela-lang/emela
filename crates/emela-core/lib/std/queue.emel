@@ -40,7 +40,7 @@ pub effect Queue[A] {
 ## Makes an empty queue that holds up to `capacity` values. `capacity` less than 1 is a defect.
 ## Its release does nothing.
 @intrinsic
-pub handler Queue[A](capacity: Int): Queue[A]
+pub dyn handler Queue[A](capacity: Int) -> Queue[A]
 
 ## The queue is closed (and, for `take`, empty).
 pub error QueueClosed

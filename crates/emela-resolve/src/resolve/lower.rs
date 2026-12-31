@@ -17,7 +17,7 @@ use rowan::TextRange;
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
-use crate::diagnostic::{BindIn, DiagnosticKind, Expected};
+use crate::diagnostic::{BindIn, DeprecatedForm, DiagnosticKind, Expected};
 use crate::hir::*;
 use crate::resolve::{Ns, Pending, Resolver, child_token, token_name};
 use crate::source::ModuleId;
@@ -1013,6 +1013,7 @@ impl Lower<'_, '_> {
             } else if m.is_static() {
                 MemberKind::Static
             } else {
+                self.deprecated_member(&m);
                 MemberKind::Init
             };
             self.r
@@ -1231,6 +1232,7 @@ impl Lower<'_, '_> {
             .filter_map(|f| self.handler_op(def, known, &f))
             .collect();
         let inner = self.inner_handlers(def, &effects, h.inner_handlers());
+        self.deprecated_handler(h);
         Item::Handler(HandlerItem {
             kind,
             type_params,
@@ -1245,6 +1247,74 @@ impl Lower<'_, '_> {
             member: None,
             is_intrinsic,
         })
+    }
+
+    /// W4004 for a top-level handler with fields, an init or a release, or with empty parentheses
+    /// (`[effect.handler]`). The form of an inner handler is decided by the declaration of its
+    /// member, which is reported instead. The bundled sources are not the program's.
+    fn deprecated_handler(&mut self, h: &ast::HandlerDecl) {
+        let is_top = h.syntax().parent().is_some_and(|p| p.kind() == ROOT);
+        let Some(name) = h.name().filter(|_| is_top && !self.r.is_core(self.module)) else {
+            return;
+        };
+        let has_fields = h.field_list().map(|list| list.fields().next().is_some());
+        let release = h.release().is_some();
+        let form = match (h.init(), has_fields) {
+            (Some(_), _) => DeprecatedForm::Init { release },
+            (None, Some(true)) => DeprecatedForm::Fields { release },
+            (None, _) if release => DeprecatedForm::Release,
+            (None, Some(false)) => DeprecatedForm::EmptyParens,
+            (None, None) => return,
+        };
+        let type_params = h
+            .type_param_list()
+            .map_or_else(String::new, |n| one_line(&n));
+        let effects = joined_effects(h.effects());
+        let (name, range) = token_name(&name);
+        let head = if form == DeprecatedForm::EmptyParens {
+            format!("handler {name}{type_params}: {effects}")
+        } else {
+            let has_params = (h.init_params()).is_some_and(|list| list.params().next().is_some());
+            let params = if has_params { "(...)" } else { "()" };
+            format!("dyn handler {name}{type_params}{params} -> {effects}")
+        };
+        let handler = name;
+        self.error(
+            range,
+            DiagnosticKind::DeprecatedHandler {
+                handler,
+                form,
+                head,
+            },
+        );
+    }
+
+    /// W4004 for a handler member declared with `handler` and parentheses (`[effect.handler]`).
+    fn deprecated_member(&mut self, m: &ast::MemberSig) {
+        let (Some(name), Some(params)) = (m.name(), m.param_list()) else {
+            return;
+        };
+        if self.r.is_core(self.module) {
+            return;
+        }
+        let (name, range) = token_name(&name);
+        let suspend = if m.is_suspend() { "suspend " } else { "" };
+        let params = one_line(params.syntax());
+        let effects = joined_effects(m.effects());
+        let fails = (m.syntax().children())
+            .find(|n| n.kind() == FAILS_CLAUSE)
+            .map_or_else(String::new, |n| format!(" {}", one_line(&n)));
+        let head = format!("{suspend}dyn handler {name}{params} -> {effects}{fails}");
+        let form = DeprecatedForm::Member;
+        let handler = name;
+        self.error(
+            range,
+            DiagnosticKind::DeprecatedHandler {
+                handler,
+                form,
+                head,
+            },
+        );
     }
 
     fn release(&mut self, handler: DefId, block: &ast::BlockExpr) -> (LocalId, ExprId) {
@@ -1755,4 +1825,16 @@ fn attrs(f: &ast::FnDecl, attr: &str, module: ModuleId) -> Vec<ExternalAttr> {
             })
         })
         .collect()
+}
+
+/// The source of `node` on one line, for a help.
+fn one_line(node: &SyntaxNode) -> String {
+    let text = node.text().to_string();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The effects of a handler or a handler member as written, joined by `+`.
+fn joined_effects(effects: impl Iterator<Item = ast::HandlerEffect>) -> String {
+    let effects: Vec<_> = effects.map(|e| one_line(e.syntax())).collect();
+    effects.join(" + ")
 }

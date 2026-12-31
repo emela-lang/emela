@@ -37,7 +37,7 @@ fn keyword(word: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
     let kind = match word {
         "ensure" if features.ensure => ENSURE_KW,
         "instead" if features.ensure => INSTEAD_KW,
-        "provide" if features.dyn_handler => PROVIDE_KW,
+        "provide" => PROVIDE_KW,
         "fn" => FN_KW,
         "type" => TYPE_KW,
         "enum" => ENUM_KW,

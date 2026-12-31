@@ -110,7 +110,7 @@ pub enum SyntaxKind {
     ENSURE_KW,
     /// `instead`, as ENSURE_KW.
     INSTEAD_KW,
-    /// `provide` with the experimental feature `dyn-handler`. A LOWER_NAME without it.
+    /// `provide` (`[effect.dyn-handler]`).
     PROVIDE_KW,
     /// `self`
     SELF_KW,
@@ -322,7 +322,7 @@ pub enum SyntaxKind {
     ERROR_SET,
     /// The contextual keyword `pure` before a top-level `fn` (`[ext.decl]`).
     PURE_MARK,
-    /// `dyn` before `handler` (Experimental `dyn-handler`, `[effect.dyn-handler]`), in a
+    /// `dyn` before `handler` (`[effect.dyn-handler]`), in a
     /// HANDLER_DECL or a MEMBER_SIG.
     DYN_MARK,
     /// `by e` after the name of an fn in an impl or a handler (`[trait.impl]`,
@@ -447,13 +447,12 @@ pub enum SyntaxKind {
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
-    /// `scoped with hits = State(0), ConsoleLogger` (Experimental `scoped-with`, `[fn.block]`): a
+    /// `scoped with hits = State(0), ConsoleLogger` (`[fn.block]`): a
     /// with whose body is the statements after it in its block.
     ///
     /// Children: `scoped` (a LOWER_NAME), `with`, and the items as in a WITH_EXPR.
     SCOPED_WITH,
-    /// `provide { fn now() { at }⏎ release { () } }` (Experimental `dyn-handler`,
-    /// `[effect.dyn-handler]`). Its ITEM_LIST has the items of a handler body: FN_DECL,
+    /// `provide { fn now() { at }⏎ release { () } }` (/// `[effect.dyn-handler]`). Its ITEM_LIST has the items of a handler body: FN_DECL,
     /// HANDLER_DECL and HANDLER_RELEASE.
     PROVIDE_EXPR,
     /// An item of `with` that plugs a provider into a label. `AuditLog by HandlerA`
@@ -683,8 +682,6 @@ mod tests {
         let mut seen = BTreeSet::new();
         let features = crate::SyntaxFeatures {
             ensure: true,
-            dyn_handler: true,
-            scoped_with: true,
             default_arguments: true,
             markup: true,
         };

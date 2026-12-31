@@ -1,8 +1,8 @@
 # Semaphore (`[task.semaphore]`): limits how many tasks run a piece of code at the same time.
 #
 # `with s = Semaphore(permits: p)` makes a semaphore with `p` permits, and `s` is its capability.
-# Permits are opened with the handler members `Permits` and `TryPermits`: the init takes them and
-# the release gives them back.
+# Permits are opened with the handler members `Permits` and `TryPermits`: opening one takes them
+# and its release gives them back.
 #
 #   with db = Semaphore(permits: 10) {
 #     Task.map(ids, |id| Semaphore.with_permit(db, || load(id)))
@@ -17,10 +17,10 @@
 pub effect Semaphore {
   ## Waits until `n` permits are free and takes them; its release gives them back. Waiting
   ## tasks are served in the order they started to wait.
-  suspend handler Permits(n: Int): Permit
+  suspend dyn handler Permits(n: Int) -> Permit
   ## Takes `n` permits if they are free and no task is waiting; otherwise fails with
   ## `NoPermits`. Its release gives them back. Does not suspend.
-  handler TryPermits(n: Int): Permit fails NoPermits
+  dyn handler TryPermits(n: Int) -> Permit fails NoPermits
   ## The number of permits that no task holds. Does not suspend.
   fn available() -> Int
 }
@@ -34,7 +34,7 @@ pub effect Permit {
 
 ## Makes a semaphore with `permits` permits. `permits` less than 1 is a defect.
 @intrinsic
-pub handler Semaphore(permits: Int): Semaphore
+pub dyn handler Semaphore(permits: Int) -> Semaphore
 
 ## `TryPermits` could not take the permits without waiting.
 pub error NoPermits

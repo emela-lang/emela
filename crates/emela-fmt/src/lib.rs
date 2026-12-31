@@ -95,43 +95,22 @@ fn format_source(src: &str, width: usize, markup: bool) -> Result<String, Format
 
 /// Parses `src`, with the syntax errors that the formatter does not rewrite.
 ///
-/// The output depends only on the input (`[fmt]`), so the formatter is not told whether the
-/// features `ensure`, `dyn-handler` and `scoped-with` are enabled (`[intro.experimental]`). It reads
-/// every file with `ensure`: `ensure` and `instead` are reserved words without it as well (`[kw.future]`), so a file
-/// that has no syntax error without the feature has neither word, and has the same tree either way.
-/// It reads every file with `scoped-with` for the same reason: a `scoped with` is a syntax error
-/// without it.
-/// `provide` is a reserved word with `dyn-handler` and a name without it (`[kw.reserved]`): the
-/// reading without errors is taken, and when both have errors, the one with the fewest, whose errors
-/// are those of what was meant. A source with a `dyn handler`, which is E1109 without the feature, is
-/// meant to be read with it.
+/// The output depends only on the input (`[fmt]`), so the formatter is not told whether the feature
+/// `ensure` is enabled (`[intro.experimental]`). It reads every file with it: `ensure` and `instead`
+/// are reserved words without it as well (`[kw.future]`), so a file that has no syntax error without
+/// the feature has neither word, and has the same tree either way.
 fn read(src: &str, markup: bool) -> (Parse, Vec<Diagnostic>) {
-    let read_with = |dyn_handler| {
-        let features = SyntaxFeatures {
-            ensure: true,
-            dyn_handler,
-            scoped_with: true,
-            default_arguments: true,
-            markup,
-        };
-        let parse = emela_syntax::parse_with(src, features);
-        let errors: Vec<Diagnostic> = (parse.diagnostics().iter())
-            .filter(|d| !is_rewritten(d))
-            .cloned()
-            .collect();
-        (parse, errors)
+    let features = SyntaxFeatures {
+        ensure: true,
+        default_arguments: true,
+        markup,
     };
-    let with = read_with(true);
-    if with.1.is_empty() {
-        return with;
-    }
-    let without = read_with(false);
-    let writes_disabled = (without.1.iter()).any(|d| d.code == DiagnosticCode::DisabledDynHandler);
-    if !writes_disabled && without.1.len() < with.1.len() {
-        without
-    } else {
-        with
-    }
+    let parse = emela_syntax::parse_with(src, features);
+    let errors: Vec<Diagnostic> = (parse.diagnostics().iter())
+        .filter(|d| !is_rewritten(d))
+        .cloned()
+        .collect();
+    (parse, errors)
 }
 
 /// Strips trailing whitespace and ends the output with exactly one newline.

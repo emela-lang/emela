@@ -475,7 +475,7 @@ impl Printer {
     /// parentheses are then kept, because the comment ends its line and a line break between
     /// the parts of a with outside parentheses ends the statement (`[lex.continuation]`).
     ///
-    /// A `scoped with` (Experimental `scoped-with`, `[fmt.block]`) is laid out in the same way, with
+    /// A `scoped with` (`[fmt.block]`) is laid out in the same way, with
     /// the end of the statement in place of the `{`. A comment at the end of its line is about the
     /// statement: it goes after the item list and does not break it.
     pub(super) fn with_expr(&mut self, node: &SyntaxNode) -> Doc {
