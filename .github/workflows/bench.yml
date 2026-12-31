@@ -42,7 +42,7 @@ jobs:
           export PATH="$PWD/target/release:$PATH"
           python3 benchmark/run.py --bmf bmf.json
           cat benchmark/results/*.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: bencherdev/bencher@v0.6.23
+      - uses: bencherdev/bencher@v0.6.24
       - name: Send the results to Bencher
         env:
           BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}

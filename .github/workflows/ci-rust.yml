@@ -42,7 +42,7 @@ jobs:
           name: tests-linux
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.3
+          bun-version: 1.5.0
       # `emela run` and the JS backend tests execute the generated code with node. In the run on
       # Bun, only the local servers that `runtime::run` (HTTP) and `stdlib::tcp` (TLS) of
       # `emela-driver` talk to still run on node.
