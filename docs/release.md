@@ -201,6 +201,13 @@ curl -fsSL https://emela.dev/install.sh | EMELA_VERSION=v0.24.0 sh
   コミットが触ったディレクトリのクレートだけを「変更あり」と見るので、これがないと
   `emela-cli` 以外だけを触ったコミットでは version が上がらず、タグも出ない。
   CHANGELOG は `emela-cli` の `changelog_include` でほかのクレートのコミットを拾う。
+- `Cargo.lock` だけを変えるコミット（依存の更新）は、どのクレートのディレクトリにも触れないので、
+  タイトルが `fix(deps):` でも `chore(deps):` でも release-plz は見ない。代わりに、`emela-cli` の
+  依存（間接の依存も含む）の版が前のリリースから変わっていると `chore: update Cargo.lock dependencies` という
+  コミットがあったものとして扱い、`release_commits` がこれを受けて patch の release PR を開く。
+  CHANGELOG に載るのもこの文言なので、脆弱性の修正を含むときは release PR で書き足す。
+  前のリリースより後に `crates/emela-cli` を触ったコミットがあるとこの扱いにはならず、
+  `feat:` `fix:` `perf:` のコミットが入るまで release PR は開かない。
 - 前のリリースは、どのクレートも `vX.Y.Z` のタグで探す（workspace の `git_tag_name`）。
   打つのは `emela-cli` だけ（`git_tag_enable`）。
 - release PR の version を手で変えるとき（例: 0.21.0 を 0.20.1 にする）は、PR のブランチで
