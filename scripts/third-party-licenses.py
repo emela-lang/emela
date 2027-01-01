@@ -70,6 +70,12 @@ def choose(expression):
             raise ValueError(expression)
         return tokens.pop(0)
 
+    def name():
+        token = take()
+        if token in ("(", ")", "AND", "OR", "WITH"):
+            raise ValueError(expression)
+        return token
+
     def either():
         best = both()
         while tokens and tokens[0] == "OR":
@@ -88,14 +94,15 @@ def choose(expression):
         return found
 
     def single():
-        token = take()
-        if token == "(":
+        if tokens and tokens[0] == "(":
+            take()
             found = either()
             take(")")
             return found
+        token = name()
         if tokens and tokens[0] == "WITH":
             take()
-            token = f"{token} WITH {take()}"
+            token = f"{token} WITH {name()}"
         return {token} if token in ACCEPTED else None
 
     def rank(licenses):
