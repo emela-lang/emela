@@ -1,0 +1,108 @@
+name: Vulnerabilities
+
+# Looks up the dependencies in every lock file of the repository (the compiler, the Zed extension and
+# the VSCode extension) in OSV, every day on main and on each pull request that changes one of them.
+#
+# OSV has the advisories of both RustSec and GitHub. Dependabot alerts have only those that GitHub has
+# reviewed, which leaves out many of RustSec's.
+#
+# It is not part of ci.yml: an advisory can appear on any day, and would then stop every pull request
+# and the merge queue although none of them caused it. What it finds on main opens an issue.
+#
+# To accept a vulnerability that does not reach emela or has no fix yet, add it to the file
+# osv-scanner.toml beside the lock file, with the reason and a date on which to look again.
+
+on:
+  schedule:
+    - cron: "41 0 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "**/Cargo.lock"
+      - "**/package-lock.json"
+      - "**/osv-scanner.toml"
+      - ".github/workflows/vulnerabilities.yml"
+
+concurrency:
+  group: vulnerabilities-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.repository_owner == 'emela-lang'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      found: ${{ steps.scan.outputs.found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: osv-scanner
+      # It exits with 1 for a vulnerability, and with another code when it could not look (OSV did not
+      # answer, or there is no lock file). Only the first opens an issue.
+      - name: Scan the lock files
+        id: scan
+        run: |
+          status=0
+          osv-scanner scan source --recursive --output-file "$RUNNER_TEMP/found" . || status=$?
+          if [ -s "$RUNNER_TEMP/found" ]; then
+            cat "$RUNNER_TEMP/found"
+          fi
+          if [ "$status" = 1 ]; then
+            {
+              echo "found<<END_OF_FOUND"
+              grep '^[+|]' "$RUNNER_TEMP/found"
+              echo "END_OF_FOUND"
+            } >> "$GITHUB_OUTPUT"
+            echo "::error::a dependency has a known vulnerability"
+          elif [ "$status" != 0 ]; then
+            echo "::error::OSV-Scanner could not look up the dependencies (exit code $status)"
+          fi
+          exit "$status"
+
+  # One open issue at a time: a vulnerability that it does not name yet is added as a comment.
+  report:
+    needs: scan
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.scan.outputs.found != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FOUND: ${{ needs.scan.outputs.found }}
+          TITLE: 依存に既知の脆弱性がある
+          URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          # In a code block, so that the name of a package such as @types/node mentions nobody.
+          {
+            echo "$GITHUB_SHA の依存に，既知の脆弱性が見つかりました（[実行の記録]($URL/actions/runs/$GITHUB_RUN_ID)）．"
+            echo
+            echo '```'
+            echo "$FOUND"
+            echo '```'
+            echo
+            echo "直った版に上げてください．emela に影響しないか，直った版がまだないときは，lock ファイルの隣の \`osv-scanner.toml\` に，理由と見直す日を書いて外します．"
+          } > body.md
+          issue="$(gh issue list --state open --author app/github-actions --limit 100 --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // ""')"
+          if [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --label dependencies --body-file body.md
+            exit
+          fi
+          gh issue view "$issue" --json body,comments --jq '.body, .comments[].body' > known.md
+          for id in $(grep -oE 'osv\.dev/[A-Za-z0-9-]+' <<< "$FOUND" | sort -u); do
+            if ! grep -qwF "$id" known.md; then
+              gh issue comment "$issue" --body-file body.md
+              exit
+            fi
+          done
+          echo "#$issue names all of them already"

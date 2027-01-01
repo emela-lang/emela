@@ -1,0 +1,13 @@
+# The vulnerabilities that .github/workflows/vulnerabilities.yml does not report for this directory.
+
+# minimatch 10 comes with vsce, which packages the extension and is not part of it. vsce matches our own
+# files with our own .vscodeignore. vsce 4.1.1 does not allow minimatch 11, which has the fixes.
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+effectiveUntil = 2027-04-01
+reason = "vsce does not call minimatch.escape()"
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+effectiveUntil = 2027-04-01
+reason = "The patterns are our own, so nobody can send one that takes long"
