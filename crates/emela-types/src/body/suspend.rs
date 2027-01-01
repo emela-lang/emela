@@ -198,6 +198,20 @@ impl<'a> BodyInfer<'a> {
         }
     }
 
+    /// The effect tag of the capability `self` of `handler` in R (`[effect.handler]`). A
+    /// capability counts as the effect it serves for whether it may suspend (E4302, E4303); a
+    /// handler of several effects has one capability, so tag it with an effect that may suspend
+    /// when it has one, and otherwise with its first effect.
+    pub(super) fn self_cap_tag(&self, handler: DefId) -> Tag {
+        let effects = self.sigs.handler_effects(handler);
+        effects
+            .iter()
+            .find(|tag| !is_immediate_effect(self.program, tag.def))
+            .or_else(|| effects.first())
+            .cloned()
+            .unwrap_or_else(|| Tag::new(handler))
+    }
+
     /// Checks that fn operation implementation bodies do not suspend (E4303, spec 8.1). For an fn
     /// operation, "the caller continues as soon as the handler returns a value", so callers are
     /// emitted assuming no suspension. Call after sets are solved.

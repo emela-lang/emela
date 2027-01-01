@@ -22,7 +22,7 @@ use crate::decl::methods::{candidate_traits, defining_module, erase_args, takes_
 use crate::decl::signature::param_labels;
 use crate::decl::traits::head_def;
 use crate::diagnostic::DiagnosticKind;
-use crate::ty::Ty;
+use crate::ty::{CapElem, CapId, Row, RowElem, Ty};
 
 /// What `x.f` stands for.
 pub(super) enum Dot {
@@ -102,6 +102,12 @@ impl BodyInfer<'_> {
             }
             return Dot::Value(self.ambiguous_method(base, &base_ty, name, true, &traits));
         }
+        // `self` in an operation body or in release is the capability of its handler with the
+        // added power of reading its fields (`[effect.handler]`). When no field has the name,
+        // its operations are reached as on any capability value.
+        if let Some(tags) = self.self_capability_base(base, &name.name) {
+            return Dot::Value(self.infer_op(expr, base, &tags, name));
+        }
         let mut found = self.module_methods(&base_ty, &name.name);
         found.extend(self.trait_methods(&base_ty, &name.name));
         let ty = self.ctx.resolve(&base_ty);
@@ -129,6 +135,48 @@ impl BodyInfer<'_> {
             },
         };
         Dot::Value(self.field_error(name, kind))
+    }
+
+    /// Turns `base`, `self` in the body of a handler operation or release, into the capability
+    /// of its handler so that its operations and handler members can be looked up, when the
+    /// handler has an operation or member named `name`. Returns the effects of the capability.
+    fn self_capability_base(
+        &mut self,
+        base: ExprId,
+        name: &SmolStr,
+    ) -> Option<Vec<crate::ty::Tag>> {
+        let program = self.program;
+        let ExprKind::Path(Res::Local(local)) = program.exprs[base].kind else {
+            return None;
+        };
+        let &handler = self.self_owner.get(local)?;
+        let tags = self.sigs.handler_effects(handler).to_vec();
+        let has = if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            tags.iter()
+                .any(|t| program.effect_member(t.def, name).is_some())
+        } else {
+            tags.iter().any(|t| {
+                program
+                    .effect_ops(t.def)
+                    .iter()
+                    .any(|&op| program.defs[op].name == *name)
+            })
+        };
+        if !has {
+            return None;
+        }
+        let tag = self.self_cap_tag(handler);
+        let cap = Ty::cap(
+            tags.clone(),
+            Row::from_elems([RowElem::Cap(CapElem {
+                id: CapId::SelfOf(handler),
+                name: SmolStr::new("self"),
+                tag,
+            })]),
+        );
+        self.exprs.insert(base, cap);
+        self.self_caps.insert(base);
+        Some(tags)
     }
 
     /// Types the call `x.f(args)` (`expr`) of the function `def` found for the callee `x.f`

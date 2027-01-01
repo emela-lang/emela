@@ -1,0 +1,61 @@
+---
+source: crates/emela-types/tests/effects/suspend.rs
+expression: "render_effects(r#\"\neffect Work {\n  suspend fn wait() -> Int\n  fn poll() -> Int\n  suspend fn poll_wait() -> Int\n}\n\nfn take(w: use Work) -> Int { w.wait() }\n\nhandler ViaClosure: Work {\n  fn wait() { 3 }\n  fn poll() {\n    start = || take(self)\n    start()\n  }\n  fn poll_wait() {\n    start = || take(self)\n    start()\n  }\n}\n\nhandler ViaOperation: Work {\n  fn wait() { 3 }\n  fn poll() {\n    start = || self.wait()\n    start()\n  }\n  fn poll_wait() {\n    start = || self.wait()\n    start()\n  }\n}\n\nhandler Nested: Work {\n  fn wait() { 3 }\n  fn poll() {\n    start = || {\n      f = || take(self)\n      f()\n    }\n    start()\n  }\n  fn poll_wait() {\n    start = || {\n      f = || take(self)\n      f()\n    }\n    start()\n  }\n}\n\nhandler ViaLocalFn: Work {\n  fn wait() { 3 }\n  fn poll() {\n    fn go() -> Int { take(self) }\n    go()\n  }\n  fn poll_wait() {\n    fn go() -> Int { take(self) }\n    go()\n  }\n}\n\neffect Fast {\n  fn value() -> Int\n  fn poll() -> Int\n}\n\nfn take_fast(w: use Fast) -> Int { w.value() }\n\nhandler ImmediateCapture: Fast {\n  fn value() { 3 }\n  fn poll() {\n    start = || take_fast(self)\n    start()\n  }\n}\n\neffect Alpha {\n  fn alpha() -> Int\n  fn poll() -> Int\n}\n\neffect Beta {\n  suspend fn beta() -> Int\n}\n\nfn take_beta(w: use Beta) -> Int { w.beta() }\n\nhandler SeveralEffects: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || take_beta(self)\n    start()\n  }\n}\n\"#)"
+---
+take: fn(use Work) -> Int uses { w }
+take_fast: fn(use Fast) -> Int uses { w }
+take_beta: fn(use Beta) -> Int uses { w }
+handler ViaClosure: use {}
+handler ViaOperation: use {}
+handler Nested: use {}
+handler ViaLocalFn: use {}
+handler ImmediateCapture: use {}
+handler SeveralEffects: use {}
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Work"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Work"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Work"] } }
+`go()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("go"), effects: ["Work"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+--- R
+{ w.wait() }: '0
+w.wait(): '0
+{     start = || take(self)     start()   }: self
+take(self): self
+start(): self
+{     start = || take(self)     start()   }: self
+take(self): self
+start(): self
+{     start = || self.wait()     start()   }: self
+self.wait(): self
+start(): self
+{     start = || self.wait()     start()   }: self
+self.wait(): self
+start(): self
+{     start = || {       f = || take(self)       f()     }     start()   }: self
+{       f = || take(self)       f()     }: self
+take(self): self
+f(): self
+start(): self
+{     start = || {       f = || take(self)       f()     }     start()   }: self
+{       f = || take(self)       f()     }: self
+take(self): self
+f(): self
+start(): self
+{     fn go() -> Int { take(self) }     go()   }: self
+{ take(self) }: self
+take(self): self
+go(): self
+{     fn go() -> Int { take(self) }     go()   }: self
+{ take(self) }: self
+take(self): self
+go(): self
+{ w.value() }: '0
+w.value(): '0
+{     start = || take_fast(self)     start()   }: self
+take_fast(self): self
+start(): self
+{ w.beta() }: '0
+w.beta(): '0
+{     start = || take_beta(self)     start()   }: self
+take_beta(self): self
+start(): self

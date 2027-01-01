@@ -606,10 +606,13 @@ impl BodyInfer<'_> {
         let mut fn_param_caps = Row::empty();
         for local in self.captured_locals(binder) {
             if let Some(&def) = self.self_owner.get(local) {
+                // In R the capability counts as the effect it serves (`[effect.handler]`,
+                // `[effect.use]`).
+                let tag = self.self_cap_tag(def);
                 out.insert(RowElem::Cap(CapElem {
                     id: CapId::SelfOf(def),
                     name: "self".into(),
-                    tag: Tag::new(def),
+                    tag,
                 }));
                 continue;
             }

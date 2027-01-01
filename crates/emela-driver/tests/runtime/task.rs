@@ -1122,3 +1122,124 @@ fn sleeps() {
         ]
     );
 }
+
+on_targets!(
+    closures_capturing_self_suspend_on_every_target,
+    js,
+    native,
+    wasm
+);
+fn closures_capturing_self_suspend_on_every_target(target: Target) {
+    // A closure that captures `self` has the capability of its handler in its R
+    // (`[effect.handler]`), so calling it in a `suspend fn` operation suspends instead of running
+    // the operation in place and waiting for the host forever. A closure over an Immediate effect
+    // still runs in place.
+    let Some(outcomes) = run_tests(
+        "self-capture",
+        r##"
+import Std.Clock.{Clock, SystemClock}
+
+effect Work {
+  suspend fn wait() -> Int
+  suspend fn poll() -> Int
+}
+
+fn take(w: use Work) -> Int { w.wait() }
+
+handler Local: Work {
+  fn wait() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || take(self)
+    start()
+  }
+}
+
+handler ViaOperation: Work {
+  fn wait() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || self.wait()
+    start()
+  }
+}
+
+handler Nested: Work {
+  fn wait() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || {
+      f = || take(self)
+      f()
+    }
+    start()
+  }
+}
+
+effect Fast {
+  fn value() -> Int
+  fn poll() -> Int
+}
+
+fn take_fast(w: use Fast) -> Int { w.value() }
+
+handler ImmediateCapture: Fast {
+  fn value() { 3 }
+  fn poll() {
+    start = || take_fast(self)
+    start()
+  }
+}
+
+@test
+fn closure_captures_self() {
+  with SystemClock, worker = Local { assert worker.poll() == 3 }
+}
+
+@test
+fn closure_calls_self_operation() {
+  with SystemClock, worker = ViaOperation { assert worker.poll() == 3 }
+}
+
+@test
+fn nested_closure_captures_self() {
+  with SystemClock, worker = Nested { assert worker.poll() == 3 }
+}
+
+@test
+fn closure_of_immediate_effect_runs_in_place() {
+  with worker = ImmediateCapture { assert worker.poll() == 3 }
+}
+"##,
+        target,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        outcomes,
+        [
+            ("closure_captures_self".to_owned(), TestOutcome::Passed),
+            (
+                "closure_calls_self_operation".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "nested_closure_captures_self".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "closure_of_immediate_effect_runs_in_place".to_owned(),
+                TestOutcome::Passed
+            ),
+        ]
+    );
+}

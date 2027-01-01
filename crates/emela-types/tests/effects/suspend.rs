@@ -300,6 +300,115 @@ handler MixedSleep: Clock {
     ));
 }
 
+/// A closure that captures `self` has the capability of its handler in its R (`[effect.handler]`).
+/// Calling it is decided by that capability (`[effect.decl]`), so a call of a `fn` operation that
+/// sees the capability may suspend (E4303), while one that sees only an Immediate effect, or a
+/// `suspend fn` operation implementation, is accepted. A captured `self` can call its handler's
+/// operations directly too.
+#[test]
+fn closures_capturing_self() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Work {
+  suspend fn wait() -> Int
+  fn poll() -> Int
+  suspend fn poll_wait() -> Int
+}
+
+fn take(w: use Work) -> Int { w.wait() }
+
+handler ViaClosure: Work {
+  fn wait() { 3 }
+  fn poll() {
+    start = || take(self)
+    start()
+  }
+  fn poll_wait() {
+    start = || take(self)
+    start()
+  }
+}
+
+handler ViaOperation: Work {
+  fn wait() { 3 }
+  fn poll() {
+    start = || self.wait()
+    start()
+  }
+  fn poll_wait() {
+    start = || self.wait()
+    start()
+  }
+}
+
+handler Nested: Work {
+  fn wait() { 3 }
+  fn poll() {
+    start = || {
+      f = || take(self)
+      f()
+    }
+    start()
+  }
+  fn poll_wait() {
+    start = || {
+      f = || take(self)
+      f()
+    }
+    start()
+  }
+}
+
+handler ViaLocalFn: Work {
+  fn wait() { 3 }
+  fn poll() {
+    fn go() -> Int { take(self) }
+    go()
+  }
+  fn poll_wait() {
+    fn go() -> Int { take(self) }
+    go()
+  }
+}
+
+effect Fast {
+  fn value() -> Int
+  fn poll() -> Int
+}
+
+fn take_fast(w: use Fast) -> Int { w.value() }
+
+handler ImmediateCapture: Fast {
+  fn value() { 3 }
+  fn poll() {
+    start = || take_fast(self)
+    start()
+  }
+}
+
+effect Alpha {
+  fn alpha() -> Int
+  fn poll() -> Int
+}
+
+effect Beta {
+  suspend fn beta() -> Int
+}
+
+fn take_beta(w: use Beta) -> Int { w.beta() }
+
+handler SeveralEffects: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || take_beta(self)
+    start()
+  }
+}
+"#
+    ));
+}
+
 /// `R: Immediate` (spec 9.5). An effect is Immediate when it has no suspend fn and is not Async; a
 /// set type parameter only when it has the bound.
 #[test]
