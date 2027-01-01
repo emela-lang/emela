@@ -21,8 +21,14 @@
   // config:recommended skips tests/ and examples/, but tests/laws depends on brix.
   ignorePaths: ['**/node_modules/**', '**/target/**'],
   // Cargo.lock and package-lock.json are refreshed once a week, which picks up the
-  // compatible releases of direct and indirect dependencies. `minimumReleaseAge` below does not reach
-  // it: Cargo and npm wait for the three days themselves (.cargo/config.toml, editors/vscode/.npmrc).
+  // compatible releases of direct and indirect dependencies.
+  //
+  // `minimumReleaseAge` below does not reach what Cargo and npm choose, so Renovate tells them to
+  // wait for the same three days, except for a security update. Do not set `minimumReleaseAge` here
+  // instead: Renovate then expects a Rust version in rust-toolchain.toml, and with `stable` its
+  // status check on the pull request stays pending.
+  minimumReleaseAgePackageManagerSync: true,
+  minimumReleaseAgePackageManager: '3 days',
   lockFileMaintenance: {
     enabled: true,
     schedule: ['before 9am on monday'],
@@ -51,6 +57,20 @@
       // Renovate puts it last, where the limit of ten open pull requests can keep it out.
       matchUpdateTypes: ['lockFileMaintenance'],
       prPriority: 1,
+    },
+    {
+      // The extensions have lock files of their own. Apart, a failure in one does not hold back the
+      // others, and their checks, which are not part of `ci-ok`, are not overlooked.
+      matchUpdateTypes: ['lockFileMaintenance'],
+      matchFileNames: ['editors/zed/**'],
+      additionalBranchPrefix: 'zed-',
+      commitMessageSuffix: '(Zed extension)',
+    },
+    {
+      matchUpdateTypes: ['lockFileMaintenance'],
+      matchFileNames: ['editors/vscode/**'],
+      additionalBranchPrefix: 'vscode-',
+      commitMessageSuffix: '(VS Code extension)',
     },
     {
       // Only a release outside the requirement in Cargo.toml gets a pull request of its own. The
