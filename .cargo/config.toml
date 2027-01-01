@@ -1,0 +1,9 @@
+# `cargo update` and `cargo add` choose only releases that are at least three days old, since one that
+# is pulled is usually pulled within days. This holds for indirect dependencies too, and for Renovate,
+# which refreshes Cargo.lock with `cargo update`. Cargo before 1.100 ignores it. A build with --locked
+# does not look at it.
+#
+# For a security fix that cannot wait, set CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 for the command.
+# Until the release is three days old, a later `cargo update` without it goes back to the older one.
+[registry]
+global-min-publish-age = "3 days"
