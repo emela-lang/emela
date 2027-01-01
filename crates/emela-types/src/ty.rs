@@ -664,9 +664,11 @@ impl RowElem {
     }
 }
 
-/// Elements are not duplicated: two capabilities with the same [`CapId`] are one element (the
-/// first one inserted is kept). Order has no meaning, but for stable display the elements are
-/// sorted as tags, capabilities, type parameters, types, then set variables (tags, type parameters and set
+/// Elements are not duplicated: two capabilities with the same [`CapId`] and tag are one element
+/// (the first one inserted is kept). A capability may appear several times with different tags,
+/// since `self` of a handler of several effects records the effect of each operation it serves
+/// ([`CapId::SelfOf`]). Order has no meaning, but for stable display the elements are sorted as
+/// tags, capabilities, type parameters, types, then set variables (tags, type parameters and set
 /// variables by number within their group).
 #[derive(Clone, Debug, Default)]
 pub struct Row {
@@ -732,10 +734,25 @@ impl Row {
         }
     }
 
-    /// Does nothing if the element is already present.
+    /// Whether the element is present with its capability id and tag (identity of a capability
+    /// stays [`CapElem::same`], which ignores the tag).
+    pub fn contains_exact(&self, elem: &RowElem) -> bool {
+        match elem {
+            RowElem::Cap(c) => self.caps().any(|e| e.id == c.id && e.tag == c.tag),
+            e => self.elems.contains(e),
+        }
+    }
+
+    /// Inserts the element unless the same element (for a capability, the same capability with
+    /// the same tag) is already present.
     pub fn insert(&mut self, elem: RowElem) {
-        if self.contains(&elem) {
-            return;
+        self.insert_new(elem);
+    }
+
+    /// [`Row::insert`], returning whether the element was inserted.
+    pub fn insert_new(&mut self, elem: RowElem) -> bool {
+        if self.contains_exact(&elem) {
+            return false;
         }
         let at = self
             .elems
@@ -743,6 +760,7 @@ impl Row {
             .position(|e| order(e) > order(&elem))
             .unwrap_or(self.elems.len());
         self.elems.insert(at, elem);
+        true
     }
 
     pub fn union(&self, other: &Row) -> Row {
@@ -1068,21 +1086,41 @@ impl fmt::Display for RowDisplay<'_> {
             .filter(|(a, _)| self.row.tags().any(|t| t.def == *a))
             .map(|(_, io)| io);
         let hidden = |e: &RowElem| matches!(e, RowElem::Tag(t) if Some(t.def) == implied);
-        let shown = self.row.elems().iter().filter(|e| !hidden(e)).count();
+        let shown_cap = |c: &CapElem, seen: &mut Vec<CapId>| {
+            if matches!(c.id, CapId::Named { .. }) && self.row.tags().any(|t| t.def == c.tag.def) {
+                return false;
+            }
+            if seen.contains(&c.id) {
+                return false;
+            }
+            seen.push(c.id);
+            true
+        };
+        let mut seen = Vec::new();
+        let shown = self
+            .row
+            .elems()
+            .iter()
+            .filter(|e| !hidden(e))
+            .filter(|e| match e {
+                RowElem::Cap(c) => shown_cap(c, &mut seen),
+                _ => true,
+            })
+            .count();
         let braces = self.effects && (self.clause || shown > 1);
         if braces {
             f.write_str("{ ")?;
         }
         let mut first = true;
+        let mut seen = Vec::new();
         for e in self.row.elems() {
             if hidden(e) {
                 continue;
             }
-            // The name of an effect inside its provider is the effect (`[type.rules]`): shown
-            // once.
+            // A capability is shown once, even when it has several effect tags; the name of an
+            // effect inside its provider is the effect (`[type.rules]`).
             if let RowElem::Cap(c) = e
-                && matches!(c.id, CapId::Named { .. })
-                && self.row.tags().any(|t| t.def == c.tag.def)
+                && !shown_cap(c, &mut seen)
             {
                 continue;
             }

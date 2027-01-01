@@ -148,7 +148,7 @@ fn without_params(row: &Row) -> Row {
 }
 
 fn same_set(a: &Row, b: &Row) -> bool {
-    a.elems().len() == b.elems().len() && a.elems().iter().all(|e| b.contains(e))
+    a.elems().len() == b.elems().len() && a.elems().iter().all(|e| b.contains_exact(e))
 }
 
 impl BodyInfer<'_> {

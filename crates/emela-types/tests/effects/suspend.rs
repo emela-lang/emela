@@ -409,6 +409,131 @@ handler SeveralEffects: Alpha + Beta {
     ));
 }
 
+/// A closure that captures `self` of a handler of several effects has the capability tagged with
+/// every effect it serves there, whatever the order of the operations and whether `self` is
+/// called or passed as a value. `|| self.alpha()` alone does not see the suspending effect
+/// `Beta`, since it only calls an Immediate operation, and is accepted.
+#[test]
+fn closures_capturing_self_of_several_effects() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Alpha {
+  fn alpha() -> Int
+  fn poll() -> Int
+}
+
+effect Beta {
+  suspend fn beta() -> Int
+}
+
+fn take_alpha(a: use Alpha) -> Int { a.alpha() }
+fn take_beta(b: use Beta) -> Int { b.beta() }
+
+handler BothOrders: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      self.alpha()
+      self.beta()
+    }
+    start()
+  }
+}
+
+handler ReverseOrder: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      self.beta()
+      self.alpha()
+    }
+    start()
+  }
+}
+
+handler ImmediateOperationOnly: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || self.alpha()
+    start()
+  }
+}
+
+handler PassAfterOperation: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      self.alpha()
+      take_beta(self)
+    }
+    start()
+  }
+}
+
+handler PassBeforeOperation: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      take_beta(self)
+      self.alpha()
+    }
+    start()
+  }
+}
+
+handler PassToImmediateAfterOperation: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      self.alpha()
+      take_alpha(self)
+    }
+    start()
+  }
+}
+
+handler PassToImmediateBeforeOperation: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || {
+      take_alpha(self)
+      self.alpha()
+    }
+    start()
+  }
+}
+
+handler PassToImmediateAlone: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    start = || take_alpha(self)
+    start()
+  }
+}
+
+handler LocalFnBothOrders: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() { 3 }
+  fn poll() {
+    fn go() {
+      self.alpha()
+      self.beta()
+    }
+    go()
+  }
+}
+"#
+    ));
+}
+
 /// `R: Immediate` (spec 9.5). An effect is Immediate when it has no suspend fn and is not Async; a
 /// set type parameter only when it has the bound.
 #[test]

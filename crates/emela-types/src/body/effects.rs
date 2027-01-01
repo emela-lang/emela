@@ -268,7 +268,7 @@ impl BodyInfer<'_> {
                 self.ctx.exit_scope();
                 self.with_stack = withs;
                 self.binder = outer;
-                body_row.extend(&self.captured_caps(expr));
+                body_row.extend(&self.captured_caps(expr, &body_row));
                 // The unknown sets of a closure checked against a quantified function type are
                 // in the R of that type; the side that calls it provides them (`[type.rules]`).
                 if let Some(rigid) = self.quantified_lambdas.get(&expr).cloned() {
@@ -296,7 +296,7 @@ impl BodyInfer<'_> {
                         self.ctx.exit_scope();
                         self.with_stack = withs;
                         self.binder = outer;
-                        body_row.extend(&self.captured_caps(body));
+                        body_row.extend(&self.captured_caps(body, &body_row));
                         self.ctx.add_subset_of(
                             SetKind::Effects,
                             body_row,
@@ -601,19 +601,22 @@ impl BodyInfer<'_> {
     /// The capabilities in the types of the values that the closure or local fn `binder`
     /// captures (`[effect.use]`): they are in its R. A captured `self` is the capability of its
     /// handler.
-    fn captured_caps(&mut self, binder: ExprId) -> Row {
+    fn captured_caps(&mut self, binder: ExprId, existing: &Row) -> Row {
         let mut out = Row::empty();
         let mut fn_param_caps = Row::empty();
         for local in self.captured_locals(binder) {
             if let Some(&def) = self.self_owner.get(local) {
                 // In R the capability counts as the effect it serves (`[effect.handler]`,
-                // `[effect.use]`).
-                let tag = self.self_cap_tag(def);
-                out.insert(RowElem::Cap(CapElem {
+                // `[effect.use]`). When the body already recorded the capability, its tags are
+                // the operations it actually calls: capturing `self` adds no effect of its own.
+                let cap = CapElem {
                     id: CapId::SelfOf(def),
                     name: "self".into(),
-                    tag,
-                }));
+                    tag: self.self_cap_tag(def),
+                };
+                if !existing.has_cap(&cap) && !out.has_cap(&cap) {
+                    out.insert(RowElem::Cap(cap));
+                }
                 continue;
             }
             let Some(ty) = self.locals.get(local).cloned() else {

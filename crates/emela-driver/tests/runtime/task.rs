@@ -1200,6 +1200,69 @@ handler ImmediateCapture: Fast {
   }
 }
 
+effect Alpha {
+  fn alpha() -> Int
+  suspend fn poll() -> Int
+}
+
+effect Beta {
+  suspend fn beta() -> Int
+}
+
+fn take_beta(b: use Beta) -> Int { b.beta() }
+
+handler BothOrders: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || self.alpha() + self.beta()
+    start()
+  }
+}
+
+handler ReverseOrders: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || self.beta() + self.alpha()
+    start()
+  }
+}
+
+handler MixedPass: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || self.alpha() + take_beta(self)
+    start()
+  }
+}
+
+handler MixedPassReverse: Alpha + Beta {
+  fn alpha() { 1 }
+  fn beta() {
+    t <- Clock
+    t.sleep(1)
+    3
+  }
+  fn poll() {
+    start = || take_beta(self) + self.alpha()
+    start()
+  }
+}
+
 @test
 fn closure_captures_self() {
   with SystemClock, worker = Local { assert worker.poll() == 3 }
@@ -1218,6 +1281,26 @@ fn nested_closure_captures_self() {
 @test
 fn closure_of_immediate_effect_runs_in_place() {
   with worker = ImmediateCapture { assert worker.poll() == 3 }
+}
+
+@test
+fn closure_self_operations_in_order() {
+  with SystemClock, worker = BothOrders { assert worker.poll() == 4 }
+}
+
+@test
+fn closure_self_operations_reversed() {
+  with SystemClock, worker = ReverseOrders { assert worker.poll() == 4 }
+}
+
+@test
+fn closure_mixed_operation_then_value() {
+  with SystemClock, worker = MixedPass { assert worker.poll() == 4 }
+}
+
+@test
+fn closure_mixed_value_then_operation() {
+  with SystemClock, worker = MixedPassReverse { assert worker.poll() == 4 }
 }
 "##,
         target,
@@ -1238,6 +1321,22 @@ fn closure_of_immediate_effect_runs_in_place() {
             ),
             (
                 "closure_of_immediate_effect_runs_in_place".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "closure_self_operations_in_order".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "closure_self_operations_reversed".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "closure_mixed_operation_then_value".to_owned(),
+                TestOutcome::Passed
+            ),
+            (
+                "closure_mixed_value_then_operation".to_owned(),
                 TestOutcome::Passed
             ),
         ]

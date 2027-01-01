@@ -6,7 +6,6 @@ use smol_str::SmolStr;
 
 use super::{Assigned, BodyInfer};
 use crate::FnTy;
-use crate::decl::lower::is_immediate_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
 
@@ -203,35 +202,15 @@ impl BodyInfer<'_> {
             return;
         }
         // The type arguments of each effect kept must match (spec 8.1), and the capabilities
-        // the argument may be go into the set of the parameter (`[type.rules]`).
-        // `self` of a handler that implements several effects is one capability in R; record the
-        // effect it is passed as, and among them one that may suspend if there is one (E4302,
-        // E4303, `[effect.use]`).
-        let passed_caps = if have_caps.caps().any(|c| matches!(c.id, CapId::SelfOf(_))) {
-            let tag = matched
-                .iter()
-                .map(|(w, _)| w)
-                .find(|w| !is_immediate_effect(self.program, w.def))
-                .or_else(|| matched.first().map(|(w, _)| w))
-                .cloned();
-            match tag {
-                Some(tag) => Row::from_elems(have_caps.elems().iter().map(|e| match e {
-                    RowElem::Cap(c) if matches!(c.id, CapId::SelfOf(_)) => RowElem::Cap(CapElem {
-                        tag: tag.clone(),
-                        ..c.clone()
-                    }),
-                    e => e.clone(),
-                })),
-                None => have_caps.clone(),
-            }
-        } else {
-            have_caps.clone()
-        };
+        // the argument may be go into the set of the parameter (`[type.rules]`). `self` of a
+        // handler that implements several effects keeps the tag of the handler capability
+        // ([`BodyInfer::self_as_capability`]): it may suspend when the handler has a suspending
+        // effect, whatever effect the parameter names (E4302, E4303, `[effect.use]`).
         for (w, h) in &matched {
             self.coerce_at(
                 span,
                 &Ty::cap([w.clone()], wanted_caps.clone()),
-                &Ty::cap([h.clone()], passed_caps.clone()),
+                &Ty::cap([h.clone()], have_caps.clone()),
             );
         }
         if have.len() > wanted.len() {

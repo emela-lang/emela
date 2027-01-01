@@ -774,8 +774,7 @@ impl BodyInfer<'_> {
                             continue;
                         }
                         let target = solution.entry(*v).or_default();
-                        if !target.contains(a) {
-                            target.insert(a.clone());
+                        if target.insert_new(a.clone()) {
                             changed = true;
                         }
                     }
@@ -917,7 +916,7 @@ impl BodyInfer<'_> {
                                 && l.minus.iter().all(|e| lower.minus.contains(e))
                         })
                     }),
-                    e => settled.get(v).is_some_and(|row| row.contains(e)),
+                    e => settled.get(v).is_some_and(|row| row.contains_exact(e)),
                 });
                 if !taken {
                     // Of another variable, all that it can become has to fit, without what `minus`
@@ -977,8 +976,7 @@ impl BodyInfer<'_> {
                             continue;
                         }
                         let target = solution.entry(v).or_default();
-                        if !target.contains(a) {
-                            target.insert(a.clone());
+                        if target.insert_new(a.clone()) {
                             changed = true;
                             if let RowElem::Cap(c) = a {
                                 let span = lower.span.or_else(|| {

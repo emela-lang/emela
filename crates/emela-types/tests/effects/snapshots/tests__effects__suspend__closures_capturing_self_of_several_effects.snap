@@ -1,0 +1,69 @@
+---
+source: crates/emela-types/tests/effects/suspend.rs
+expression: "render_effects(r#\"\neffect Alpha {\n  fn alpha() -> Int\n  fn poll() -> Int\n}\n\neffect Beta {\n  suspend fn beta() -> Int\n}\n\nfn take_alpha(a: use Alpha) -> Int { a.alpha() }\nfn take_beta(b: use Beta) -> Int { b.beta() }\n\nhandler BothOrders: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      self.alpha()\n      self.beta()\n    }\n    start()\n  }\n}\n\nhandler ReverseOrder: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      self.beta()\n      self.alpha()\n    }\n    start()\n  }\n}\n\nhandler ImmediateOperationOnly: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || self.alpha()\n    start()\n  }\n}\n\nhandler PassAfterOperation: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      self.alpha()\n      take_beta(self)\n    }\n    start()\n  }\n}\n\nhandler PassBeforeOperation: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      take_beta(self)\n      self.alpha()\n    }\n    start()\n  }\n}\n\nhandler PassToImmediateAfterOperation: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      self.alpha()\n      take_alpha(self)\n    }\n    start()\n  }\n}\n\nhandler PassToImmediateBeforeOperation: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || {\n      take_alpha(self)\n      self.alpha()\n    }\n    start()\n  }\n}\n\nhandler PassToImmediateAlone: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    start = || take_alpha(self)\n    start()\n  }\n}\n\nhandler LocalFnBothOrders: Alpha + Beta {\n  fn alpha() { 1 }\n  fn beta() { 3 }\n  fn poll() {\n    fn go() {\n      self.alpha()\n      self.beta()\n    }\n    go()\n  }\n}\n\"#)"
+---
+take_alpha: fn(use Alpha) -> Int uses { a }
+take_beta: fn(use Beta) -> Int uses { b }
+handler BothOrders: use {}
+handler ReverseOrder: use {}
+handler ImmediateOperationOnly: use {}
+handler PassAfterOperation: use {}
+handler PassBeforeOperation: use {}
+handler PassToImmediateAfterOperation: use {}
+handler PassToImmediateBeforeOperation: use {}
+handler PassToImmediateAlone: use {}
+handler LocalFnBothOrders: use {}
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`start()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("start"), effects: ["Beta"] } }
+`go()` SuspendingFnOp { op: "poll", call: Fn { callee: Some("go"), effects: ["Beta"] } }
+--- R
+{ a.alpha() }: '0
+a.alpha(): '0
+{ b.beta() }: '0
+b.beta(): '0
+{     start = || {       self.alpha()       self.beta()     }     start()   }: self
+{       self.alpha()       self.beta()     }: self
+self.alpha(): self
+self.beta(): self
+start(): self
+{     start = || {       self.beta()       self.alpha()     }     start()   }: self
+{       self.beta()       self.alpha()     }: self
+self.beta(): self
+self.alpha(): self
+start(): self
+{     start = || self.alpha()     start()   }: self
+self.alpha(): self
+start(): self
+{     start = || {       self.alpha()       take_beta(self)     }     start()   }: self
+{       self.alpha()       take_beta(self)     }: self
+self.alpha(): self
+take_beta(self): self
+start(): self
+{     start = || {       take_beta(self)       self.alpha()     }     start()   }: self
+{       take_beta(self)       self.alpha()     }: self
+take_beta(self): self
+self.alpha(): self
+start(): self
+{     start = || {       self.alpha()       take_alpha(self)     }     start()   }: self
+{       self.alpha()       take_alpha(self)     }: self
+self.alpha(): self
+take_alpha(self): self
+start(): self
+{     start = || {       take_alpha(self)       self.alpha()     }     start()   }: self
+{       take_alpha(self)       self.alpha()     }: self
+take_alpha(self): self
+self.alpha(): self
+start(): self
+{     start = || take_alpha(self)     start()   }: self
+take_alpha(self): self
+start(): self
+{     fn go() {       self.alpha()       self.beta()     }     go()   }: self
+{       self.alpha()       self.beta()     }: self
+self.alpha(): self
+self.beta(): self
+go(): self
