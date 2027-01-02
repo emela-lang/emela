@@ -55,7 +55,14 @@ changelog_update = false
 # Without this, any change inside a crate directory bumps every crate: a pull request that
 # only rewrote comments and rustdoc (#388) opened the release v0.24.1 on its own. Commits
 # that do not match still appear in the changelog of the next release.
-release_commits = "^(feat|fix|perf)[(:!]"
+#
+# The second alternative is for updates of Cargo.lock alone, which change the dependencies built
+# into `emela`. Cargo.lock is in no crate's directory, so release-plz does not see the title of
+# such a commit, `fix(deps):` or not: when no commit has touched crates/emela-cli since the last
+# release and a direct or indirect dependency of emela-cli has another version in Cargo.lock, it
+# adds a commit of its own with exactly this message. Without the alternative, a fix of a
+# vulnerable dependency (#1802) waited for the next change of a crate.
+release_commits = "^(feat|fix|perf)[(:!]|^chore: update Cargo\\.lock dependencies$"
 
 # release-plz's default body, plus `(by @user)` after every entry so the
 # changelog credits whoever made each change. The username comes from the
