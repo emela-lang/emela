@@ -14,11 +14,21 @@
   timezone: 'Asia/Tokyo',
   // One batch of pull requests a week, instead of a stream.
   schedule: ['before 9am on monday'],
+  // By default Renovate creates two pull requests an hour. It runs only a few times before 9am, so the
+  // rest of the batch would wait another week, and the last in its order never came.
+  prHourlyLimit: 0,
   labels: ['dependencies'],
   // config:recommended skips tests/ and examples/, but tests/laws depends on brix.
   ignorePaths: ['**/node_modules/**', '**/target/**'],
   // Cargo.lock and package-lock.json are refreshed once a week, which picks up the
-  // compatible releases of indirect dependencies.
+  // compatible releases of direct and indirect dependencies.
+  //
+  // `minimumReleaseAge` below does not reach what Cargo and npm choose, so Renovate tells them to
+  // wait for the same three days, except for a security update. Do not set `minimumReleaseAge` here
+  // instead: Renovate then expects a Rust version in rust-toolchain.toml, and with `stable` its
+  // status check on the pull request stays pending.
+  minimumReleaseAgePackageManagerSync: true,
+  minimumReleaseAgePackageManager: '3 days',
   lockFileMaintenance: {
     enabled: true,
     schedule: ['before 9am on monday'],
@@ -44,11 +54,35 @@
       groupName: 'GitHub Actions',
     },
     {
-      // Below 1.0 a minor release of a crate may break, so only patches are grouped.
+      // Renovate puts it last, where the limit of ten open pull requests can keep it out.
+      matchUpdateTypes: ['lockFileMaintenance'],
+      prPriority: 1,
+    },
+    {
+      // The extensions have lock files of their own. Apart, a failure in one does not hold back the
+      // others, and their checks, which are not part of `ci-ok`, are not overlooked.
+      matchUpdateTypes: ['lockFileMaintenance'],
+      matchFileNames: ['editors/zed/**'],
+      additionalBranchPrefix: 'zed-',
+      commitMessageSuffix: '(Zed extension)',
+    },
+    {
+      matchUpdateTypes: ['lockFileMaintenance'],
+      matchFileNames: ['editors/vscode/**'],
+      additionalBranchPrefix: 'vscode-',
+      commitMessageSuffix: '(VS Code extension)',
+    },
+    {
+      // Only a release outside the requirement in Cargo.toml gets a pull request of its own. The
+      // others come with the lock file.
       matchManagers: ['cargo'],
-      matchUpdateTypes: ['patch'],
-      matchCurrentVersion: '>=1.0.0',
-      groupName: 'crate patches',
+      rangeStrategy: 'replace',
+    },
+    {
+      // They are released together, and pass each other's types.
+      matchManagers: ['cargo'],
+      matchPackageNames: ['wasm-encoder', 'wasmparser', 'wit-component', 'wit-parser'],
+      groupName: 'wasm-tools',
     },
     {
       matchFileNames: ['editors/vscode/**'],
