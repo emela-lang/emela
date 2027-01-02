@@ -99,13 +99,14 @@ jobs:
           name="emela-$TAG-${{ matrix.target }}"
           mkdir -p package
           cp LICENSE package/
-          cp crates/emela-codegen-wasm/data/unicode/17.0.0/LICENSE.txt package/LICENSE-UNICODE
+          python3 scripts/third-party-licenses.py --package emela-cli --target ${{ matrix.target }} --out package
+          licenses="LICENSE THIRD-PARTY-LICENSES.txt COPYRIGHT-RUST-LIBRARY.html"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/${{ matrix.target }}/release/emela.exe package/
-            (cd package && 7z a -tzip "../$name.zip" emela.exe LICENSE LICENSE-UNICODE)
+            (cd package && 7z a -tzip "../$name.zip" emela.exe $licenses)
           else
             cp target/${{ matrix.target }}/release/emela package/
-            tar czf "$name.tar.gz" -C package emela LICENSE LICENSE-UNICODE
+            tar czf "$name.tar.gz" -C package emela $licenses
           fi
 
       - name: Upload artifact
@@ -119,8 +120,8 @@ jobs:
           if-no-files-found: error
 
   # The compiler for the browser, which the playground of the docs site fetches for the
-  # version it describes: emela-playground-<tag>.tar.gz with emela_playground.js and
-  # emela_playground_bg.wasm.
+  # version it describes: emela-playground-<tag>.tar.gz with emela_playground.js,
+  # emela_playground_bg.wasm and the licenses.
   playground:
     name: Build the playground compiler
     needs: release-plz-release
@@ -155,7 +156,9 @@ jobs:
           TAG: ${{ needs.release-plz-release.outputs.tag }}
         run: |
           cp LICENSE package/
-          tar czf "emela-playground-$TAG.tar.gz" -C package emela_playground.js emela_playground_bg.wasm LICENSE
+          python3 scripts/third-party-licenses.py --package emela-playground --target wasm32-unknown-unknown --out package
+          tar czf "emela-playground-$TAG.tar.gz" -C package emela_playground.js emela_playground_bg.wasm \
+            LICENSE THIRD-PARTY-LICENSES.txt COPYRIGHT-RUST-LIBRARY.html
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

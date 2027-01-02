@@ -1,6 +1,7 @@
 name: CI / Lint
 
-# Formatting and clippy of the compiler's Rust code. Called from ci.yml.
+# Formatting and clippy of the compiler's Rust code, and the licenses of its dependencies. Called
+# from ci.yml.
 #
 # It uses nothing of ci-build.yml, so it starts at once and reports before the build is done.
 #
@@ -20,6 +21,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Unicode tables
         run: python3 scripts/gen-unicode-tables.py --check
+      # The release copies the licenses of the dependencies. This finds one it cannot use before it is
+      # merged, rather than in the release.
+      - name: Licenses of the dependencies
+        run: python3 scripts/third-party-licenses.py --check
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
