@@ -7,6 +7,12 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [Unreleased]
 
+## [0.30.1](https://github.com/emela-lang/emela/compare/v0.30.0...v0.30.1) - 2027-01-02
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.30.0](https://github.com/emela-lang/emela/compare/v0.29.3...v0.30.0) - 2026-12-31
 
 Code name: **Alice**
