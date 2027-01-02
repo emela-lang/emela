@@ -1943,6 +1943,8 @@ impl BodyInfer<'_> {
                         span: item.span,
                         name: program.locals[local].name.clone(),
                         effect: program.defs[tag.def].name.clone(),
+                        keep_name: program.is_generic_effect(tag.def)
+                            && !program.is_std_state(tag.def),
                     })
                 });
                 if found.is_some() {

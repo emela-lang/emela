@@ -20,6 +20,24 @@ mod target_selection;
 mod test_command;
 mod test_root;
 
+/// `stderr` without the warnings about effects with type parameters used or provided by name
+/// (W4301, W4102, W4103), which must be its only diagnostics. The programs that use it have no
+/// other form until 0.31.
+fn without_by_name_warnings(stderr: &str) -> &str {
+    let mut rest = stderr;
+    let mut count = 0;
+    while ["W4301", "W4102", "W4103"]
+        .iter()
+        .any(|code| rest.starts_with(&format!("warning[{code}]")))
+    {
+        rest = rest.split_once("\n\n").expect("the end of a warning").1;
+        count += 1;
+    }
+    let s = if count == 1 { "" } else { "s" };
+    rest.strip_prefix(&format!("{count} warning{s}\n"))
+        .unwrap_or(rest)
+}
+
 /// Every `.rs` file in this directory that is not a test binary of its own is declared
 /// above. Without the declaration Cargo would not build it, and its tests would not run.
 #[test]

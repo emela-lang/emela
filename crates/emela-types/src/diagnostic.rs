@@ -3,6 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
+use emela_resolve::CapabilityExample;
 use emela_resolve::hir::{DefId, MemberKind, Program, Span};
 use smol_str::SmolStr;
 
@@ -546,6 +547,24 @@ pub enum DiagnosticKind {
     /// (E4301, `[effect.dyn-handler]`), or, with `deprecated`, are to be from the stabilization of
     /// `dyn-handler` (W4003, `[effect.handler]`).
     UsedByName(Box<UsedByName>),
+    /// The name of an effect with type parameters where only a capability or a label is to stand
+    /// (W4301, `[effect.decl]`). A warning.
+    GenericEffectByName(Box<GenericEffectByName>),
+    /// An item without a name provides an effect with type parameters by name (W4102,
+    /// `[effect.decl]`, `[effect.with]`). A warning.
+    GenericEffectProvided(Box<GenericEffectProvided>),
+    /// An item opens the test handler `handler` of std without arguments, which takes its states
+    /// as arguments from the next minor version (W4103, `[effect.state]`). A warning.
+    TestHandlerWithoutStates { handler: SmolStr },
+    /// The fn `function` with `@entry(Http.serve)`, which takes the capability of its background
+    /// from the next minor version (W5101, `[lib.http-service]`). A warning. `request` is the name
+    /// of its first parameter, and `errors` the errors of the tasks that it starts, displayed;
+    /// `None` when it starts none.
+    ServeWithoutBackground {
+        function: SmolStr,
+        request: SmolStr,
+        errors: Option<SmolStr>,
+    },
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -758,6 +777,9 @@ pub struct BoundItem {
     pub name: SmolStr,
     /// The effect it would provide by name without the name.
     pub effect: SmolStr,
+    /// Whether an item without the name would be W4102 (`[effect.decl]`). False for State, which a
+    /// test handler of std finds only by name.
+    pub keep_name: bool,
 }
 
 /// Where the set that R must be contained in came from ([`DiagnosticKind::UnhandledEffects`]).
@@ -776,6 +798,50 @@ pub enum InnerHandlerMismatch {
     Form { member: MemberKind },
 }
 
+/// See [`DiagnosticKind::GenericEffectByName`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericEffectByName {
+    /// The effect with its type arguments, if they are known.
+    pub effect: SmolStr,
+    pub example: CapabilityExample,
+    /// How an item opens the built-in handler with the name of the effect (`Queue(capacity:
+    /// ...)`), for a named item (`q = Queue`), which may have meant it.
+    pub open: Option<SmolStr>,
+    pub note: Option<RewrittenLater>,
+}
+
+/// Std provides or requires the effect by name until the next minor version, so a use of it may
+/// have to wait for that version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewrittenLater {
+    /// A State that a test handler requires (W4103).
+    State,
+    /// The Spawn that `Http.serve` provides (W5101).
+    Spawn,
+}
+
+/// See [`DiagnosticKind::GenericEffectProvided`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericEffectProvided {
+    /// The effect with its type arguments, if they are known.
+    pub effect: SmolStr,
+    pub instead: ProvidedInstead,
+    /// Whether the effect is State of std ([`RewrittenLater::State`]).
+    pub is_state: bool,
+}
+
+/// What to write instead of an item that provides an effect with type parameters by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvidedInstead {
+    /// `name = item`, for a handler or a handler member in a with.
+    Named { name: SmolStr, item: SmolStr },
+    /// The capability itself, for an item `X by S`, or a label of `label`, which is `None` for a
+    /// built-in effect ([`CapabilityExample::label`]).
+    Capability { label: Option<SmolStr> },
+    /// A parameter of the layer.
+    LayerParameter,
+}
+
 /// See [`DiagnosticKind::UsedByName`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsedByName {
@@ -783,6 +849,9 @@ pub struct UsedByName {
     pub effects: Vec<SmolStr>,
     /// The first of `effects` with its type arguments, as the help writes it in a with.
     pub provide: SmolStr,
+    /// Whether that effect has type parameters, so that the help does not use it by name
+    /// (`[effect.decl]`).
+    pub is_generic: bool,
     /// The top-level handler.
     pub handler: SmolStr,
     /// Whether the top-level handler is a `dyn handler`.
@@ -927,6 +996,10 @@ impl DiagnosticKind {
                 | DiagnosticKind::UnusedTypeParam { .. }
                 | DiagnosticKind::ExternalUsesNothing
                 | DiagnosticKind::MemberInInit { .. }
+                | DiagnosticKind::GenericEffectByName(_)
+                | DiagnosticKind::GenericEffectProvided(_)
+                | DiagnosticKind::TestHandlerWithoutStates { .. }
+                | DiagnosticKind::ServeWithoutBackground { .. }
         )
     }
 }

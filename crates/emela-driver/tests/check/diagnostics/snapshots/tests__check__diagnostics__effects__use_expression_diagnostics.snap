@@ -27,7 +27,7 @@ error[E4410]: `use State[Int]` cannot be written as an expression
     │        ───────┬──────  
     │               ╰──────── 
 ────╯
-   = help: write `state <- State[Int]` before the statement, and call `state.get` here
+   = help: take a capability, like `c: use State[Int]`, or declare a label, like `effect Hits of State[Int]`
 
 error[E4410]: `use State[Int]` cannot be written as an expression
     ╭─[ main.emel:23:32 ]
@@ -36,7 +36,7 @@ error[E4410]: `use State[Int]` cannot be written as an expression
     │                                ───────┬──────  
     │                                       ╰──────── 
 ────╯
-   = help: write `state <- State[Int]` before the statement, and call `state.get` here
+   = help: take a capability, like `c: use State[Int]`, or declare a label, like `effect Hits of State[Int]`
 
 error[E4410]: `use AuditLog` cannot be written as an expression
     ╭─[ main.emel:24:10 ]
@@ -72,7 +72,7 @@ error[E4410]: `use State[Int]` cannot be written as an expression
     │                           ───────┬──────  
     │                                  ╰──────── 
 ────╯
-   = help: write `typed <- State[Int]`, or bind it: `with typed = State[Int] { ... }`
+   = help: take a capability, like `c: use State[Int]`, or declare a label, like `effect Hits of State[Int]`
 
 error[E4410]: `use Logger` cannot be written as an expression
     ╭─[ main.emel:35:8 ]

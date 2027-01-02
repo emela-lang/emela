@@ -2,7 +2,7 @@
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{
-    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Res, Span, Stmt,
+    DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalFn, RefTarget, Span, Stmt,
 };
 use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{DiagnosticCode, SyntaxKind, SyntaxNode, rewrite};
@@ -108,7 +108,7 @@ pub(super) fn quickfixes(
         }
         if diagnostic.code == Some(code::USE_EXPRESSION)
             && let Some((title, edits)) =
-                bind_use_expression(program, module, tree.syntax(), diagnostic, span.range, text)
+                bind_use_expression(tree.syntax(), diagnostic, span.range, text)
         {
             actions.push(fix(title, diagnostic, edits));
         }
@@ -494,16 +494,13 @@ fn new_name(diagnostic: &Diagnostic) -> Option<&str> {
 /// `x = use E` whose x is not only a receiver (E4410, `[lsp.code-action]`): the statements after
 /// it, up to the end of its block, go into `with x = E { ... }`. This fix is applied only when
 /// it is chosen: x may leave the block, and then the result is E4405. It is not offered when no
-/// statement follows, nor when E lacks type arguments that a named item needs (E4008).
+/// statement follows, nor for an effect with type parameters, whose help does not bind it.
 fn bind_use_expression(
-    program: &TypedProgram,
-    module: ModuleId,
     root: &SyntaxNode,
     diagnostic: &Diagnostic,
     range: TextRange,
     text: &str,
 ) -> Option<Fix> {
-    let hir = &program.hir;
     let use_expr = root
         .descendants()
         .find(|n| n.kind() == SyntaxKind::USE_EXPR && n.text_range() == range)?;
@@ -521,22 +518,6 @@ fn bind_use_expression(
     // The help names x only when it is a single name that an effect alias cannot replace.
     let help = format!("help: write `{name} <- {effect}`, or bind it: `with {name} = ");
     if !diagnostic.notes.iter().any(|n| n.starts_with(&help)) {
-        return None;
-    }
-    let (def, args) = hir.exprs.iter().find_map(|(_, e)| match &e.kind {
-        ExprKind::Use {
-            effect: Res::Def(def),
-            args,
-        } if e.span.module == module && e.span.range == range => Some((*def, args)),
-        _ => None,
-    })?;
-    let Some(Item::Effect(item)) = hir.item(def) else {
-        return None;
-    };
-    let may_omit = ["Tasks", "Spawn"]
-        .iter()
-        .any(|name| hir.std_def("Task", name) == Some(def));
-    if args.is_empty() && !item.type_params.is_empty() && !may_omit {
         return None;
     }
     let binding = binding.syntax();

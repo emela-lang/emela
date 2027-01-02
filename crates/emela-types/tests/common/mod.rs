@@ -18,6 +18,20 @@ use emela_types::{
 };
 use la_arena::ArenaMap;
 
+/// Whether `kind` is a warning about an effect with type parameters used or provided by name, or
+/// about what of std changes with it (W4301, W4102, W4103, W5101). Many programs of the tests use
+/// State and Tasks by name, which is accepted until 0.31. The tests of the diagnostics in
+/// `emela-driver` (`generic_effects`) cover the warnings.
+pub fn is_by_name_warning(kind: &DiagnosticKind) -> bool {
+    matches!(
+        kind,
+        DiagnosticKind::GenericEffectByName(_)
+            | DiagnosticKind::GenericEffectProvided(_)
+            | DiagnosticKind::TestHandlerWithoutStates { .. }
+            | DiagnosticKind::ServeWithoutBackground { .. }
+    )
+}
+
 /// Resolves `main.emel` together with the bundled sources that it needs. Syntax errors are not
 /// allowed. Returns the module of `main.emel`.
 pub fn resolve_main(src: &str) -> (Program, ModuleId, Vec<Diagnostic>) {
@@ -152,13 +166,13 @@ pub fn check_program(program: &Program) -> ProgramTypes {
 }
 
 /// [`emela_types::check_program_with`] without the warnings of the deprecated uses of a handler
-/// (W4003, W4005): see [`is_deprecated_form`].
+/// (W4003, W4005), see [`is_deprecated_form`], and without those of [`is_by_name_warning`].
 pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramTypes {
     let mut types = emela_types::check_program_with(program, options);
     types.diags.retain(|d| match &d.kind {
         DiagnosticKind::UsedByName(used) => !used.deprecated,
         DiagnosticKind::MemberInInit { .. } => false,
-        _ => true,
+        kind => !is_by_name_warning(kind),
     });
     types
 }

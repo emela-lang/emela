@@ -32,6 +32,7 @@ use crate::infer::{InferCtx, Origin, SetKind, TypeError, TypeErrorKind};
 
 mod args;
 mod boundary;
+mod by_name;
 mod calls;
 mod capabilities;
 mod delegations;
@@ -53,6 +54,7 @@ mod refs;
 pub(crate) use refs::without_sets;
 mod suspend;
 mod with;
+pub(crate) use with::item_with_params;
 
 /// The result of inferring one group of definitions. Types have unification bindings followed.
 #[derive(Default)]
@@ -1121,6 +1123,7 @@ impl<'a> BodyInfer<'a> {
         self.check_coverage();
         self.check_provide_positions();
         self.check_used_by_name();
+        self.check_provided_by_name();
 
         let program = self.program;
         let mut inferred = Vec::new();
@@ -1441,23 +1444,31 @@ impl<'a> BodyInfer<'a> {
                 Ty::cap([tag], caps)
             }
             // Effects with type parameters need their type arguments (`s <- State[Int]`, spec 8.1);
-            // omitting them is E4008.
+            // omitting them is E4008. `use State` written as an expression is only E4410: writing
+            // them would not make it valid.
             ExprKind::Use {
                 effect: Res::Def(effect),
                 args,
-            } => match self.effect_tag_written(*effect, args, e.span) {
-                Some(tag) => {
-                    let caps = self.use_caps(expr, &tag);
-                    // An effect alias keeps a label (`[effect.label]`). A capability has the type
-                    // of the label's underlying effect.
-                    let tag = match program.alias_uses.get(expr) {
-                        Some(_) => tag,
-                        None => self.sigs.base_of(&tag).clone(),
-                    };
-                    Ty::cap([tag], caps)
+            } => {
+                let reported = self.diags.len();
+                let tag = self.effect_tag_written(*effect, args, e.span);
+                let is_alias = program.alias_uses.get(expr).is_some();
+                if args.is_empty() && !is_alias {
+                    self.diags.truncate(reported);
                 }
-                None => Ty::Error,
-            },
+                let Some(tag) = tag else {
+                    return Ty::Error;
+                };
+                let caps = self.use_caps(expr, &tag);
+                // An effect alias keeps a label (`[effect.label]`). A capability has the type of
+                // the label's underlying effect.
+                let tag = if is_alias {
+                    tag
+                } else {
+                    self.sigs.base_of(&tag).clone()
+                };
+                Ty::cap([tag], caps)
+            }
             ExprKind::Use { .. } => Ty::Error,
             ExprKind::Provide { handler } => {
                 self.name_providers.push(None);

@@ -141,6 +141,8 @@ pub(crate) struct Resolver<'a> {
     /// The variants of each enum, in declaration order: the scope of the enum (`[data.enum]`).
     variants: FxHashMap<DefId, Vec<DefId>>,
     diagnostics: Vec<Diagnostic>,
+    /// The E4410s, as indices of `diagnostics`, with the [`ExprKind::Use`] of each.
+    pub(crate) use_exprs: Vec<(usize, ExprId)>,
 }
 
 /// Modules missing from `files` (files that could not be read) are treated as empty.
@@ -183,6 +185,7 @@ pub fn resolve(
         lower::lower_item(&mut resolver, pending);
     }
     lower::implement_members(&mut resolver);
+    resolver.help_generic_effects();
     resolver.declare_delegations();
     resolver.check_fn_field_names();
     resolver.reject_old_names(files);
@@ -263,6 +266,25 @@ impl<'a> Resolver<'a> {
             dyn_handlers: FxHashSet::default(),
             variants,
             diagnostics: Vec::new(),
+            use_exprs: Vec::new(),
+        }
+    }
+
+    /// Replaces the help of E4410 for an effect with type parameters (`[effect.use]`): the others
+    /// use the effect by name, which is deprecated for such an effect (W4301, `[effect.decl]`).
+    /// Runs once every item is lowered, since an effect can be declared after its use.
+    fn help_generic_effects(&mut self) {
+        for (i, expr) in std::mem::take(&mut self.use_exprs) {
+            if let ExprKind::Use {
+                effect: Res::Def(effect),
+                args,
+            } = &self.program.exprs[expr].kind
+                && self.program.is_generic_effect(*effect)
+                && let DiagnosticKind::UseExpression { rewrite, .. } = &mut self.diagnostics[i].kind
+            {
+                let example = self.program.written_capability_example(*effect, args);
+                *rewrite = crate::UseRewrite::Capability(example);
+            }
         }
     }
 

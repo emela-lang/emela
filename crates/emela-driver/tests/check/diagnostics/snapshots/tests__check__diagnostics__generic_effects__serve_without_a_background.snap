@@ -1,0 +1,18 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generic_effects.rs
+expression: "found.join(\"\\n\\n\")"
+---
+2:8 warning[W5101]: from the next minor version, the app of `Http.serve` takes the capability of its background
+= help: from the next minor version, write `fn app(req: Request, _spawn: use Spawn[{}, { Async, ProcessHost }])`
+
+2:8 warning[W5101]: from the next minor version, the app of `Http.serve` takes the capability of its background
+= help: from the next minor version, write `fn serve(request: Request, spawn: use Spawn[{}, { Async, ProcessHost }])`, and start tasks with `spawn.start`
+3:12 warning[W4301]: using `Spawn[{}, {}]` by name is deprecated
+= note: the Spawn that `Http.serve` provides to its app is rewritten together with the app, from the next minor version (W5101)
+= help: take a capability, like `spawn: use Spawn[{}, {}]`
+
+2:8 warning[W5101]: from the next minor version, the app of `Http.serve` takes the capability of its background
+= help: from the next minor version, write `fn app(request: Request, spawn: use Spawn[Boom, { Async, ProcessHost }])`, and start tasks with `spawn.start`
+3:12 warning[W4301]: using `Spawn[Boom, {}]` by name is deprecated
+= note: the Spawn that `Http.serve` provides to its app is rewritten together with the app, from the next minor version (W5101)
+= help: take a capability, like `spawn: use Spawn[Boom, {}]`

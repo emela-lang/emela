@@ -1227,7 +1227,7 @@ fn failure_drops_the_state() {
         None,
     );
     assert!(
-        analysis.diagnostics.is_empty(),
+        crate::only_deprecations(&analysis),
         "{:?}",
         analysis.diagnostics
     );

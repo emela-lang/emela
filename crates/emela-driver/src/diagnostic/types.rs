@@ -5,8 +5,9 @@ use emela_resolve::ModuleId;
 use emela_resolve::hir::MemberKind;
 use emela_types::{
     BoundaryPlace, DiagnosticKind as TypeDiagnosticKind, EffectContext, HandlerBodyPart,
-    InnerHandlerMismatch, IoSource, NonBoundary, OpenedThrough, SetBound, SetKind,
-    SourceMismatchReason, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind, UsedByName,
+    InnerHandlerMismatch, IoSource, NonBoundary, OpenedThrough, ProvidedInstead, RewrittenLater,
+    SetBound, SetKind, SourceMismatchReason, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
+    UsedByName,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -22,6 +23,43 @@ pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
 
 /// The note of the diagnostics of the experimental feature `default-arguments`.
 const DEFAULT_ARGUMENTS_NOTE: &str = "experimental feature `default-arguments`";
+
+/// The note of W4301 and W4102 for State.
+const TEST_STATE_NOTE: &str = "a State that a test handler of std requires, like `State[List[String]]` of `TestConsole`, is rewritten together with the handler, from the next minor version (W4103)";
+
+/// The help of W4103: how the test handler `handler` of std is opened from the next minor version
+/// (`[effect.state]`), and how a state of it is read.
+fn test_handler_help(handler: &str) -> String {
+    let (states, args, read) = match handler {
+        "TestConsole" => ("out = State([]), err = State([])", "out:, err:", "out"),
+        "TestClock" => (
+            "now = State(Instant.from_unix_milliseconds(0))",
+            "now:",
+            "now",
+        ),
+        "TestStdin" => ("lines = State([])", "lines:", "lines"),
+        "TestStdout" => ("out = State(\"\")", "out:", "out"),
+        "TestStderr" => ("err = State(\"\")", "err:", "err"),
+        "TestFileSystem" => (
+            "files = State(TestFiles(files: [], directories: []))",
+            "files:",
+            "files",
+        ),
+        "TestHttp" => (
+            "server = State(TestServer(respond:, sent: []))",
+            "server:",
+            "server",
+        ),
+        _ => (
+            "script = State(CommandScript(respond:, received: []))",
+            "script:",
+            "script",
+        ),
+    };
+    format!(
+        "from the next minor version, write `with {states} {{ with {handler}({args}) {{ ... }} }}`, and read the state with `{read}.get()`"
+    )
+}
 
 /// The kind of the X of an item `X by S`, as messages call it (`[effect.label]`).
 fn label_or_effect(is_label: bool) -> &'static str {
@@ -858,13 +896,20 @@ impl Diagnostic {
                 };
                 // A bound item provides nothing by name (`[effect.with]`).
                 if let Some(bound) = bound {
-                    let emela_types::BoundItem { span, name, effect } = bound.as_ref();
+                    let emela_types::BoundItem {
+                        span,
+                        name,
+                        effect,
+                        keep_name,
+                    } = bound.as_ref();
                     note = Some(format!(
                         "`{name}` is a bound item, so it does not provide `{effect}` by name"
                     ));
-                    help = Some(format!(
-                        "remove `{name} =` to provide it by name, or call through `{name}`"
-                    ));
+                    help = Some(if *keep_name {
+                        format!("call through `{name}`")
+                    } else {
+                        format!("remove `{name} =` to provide it by name, or call through `{name}`")
+                    });
                     if let Some(&file) = files.get(span.module) {
                         label = Some((
                             Span::new(file, span.range),
@@ -1715,6 +1760,80 @@ impl Diagnostic {
                     None => out,
                 };
             }
+            TypeDiagnosticKind::GenericEffectByName(found) => {
+                let mut text = found.example.help();
+                if let Some(open) = &found.open {
+                    text += &format!(", or open a new one: `{open}`");
+                }
+                help = Some(text);
+                note = found.note.map(|note| match note {
+                    RewrittenLater::State => TEST_STATE_NOTE.to_owned(),
+                    RewrittenLater::Spawn => "the Spawn that `Http.serve` provides to its app is rewritten together with the app, from the next minor version (W5101)".to_owned(),
+                });
+                (
+                    Severity::Warning,
+                    Some(code::GENERIC_EFFECT_BY_NAME),
+                    format!("using `{}` by name is deprecated", found.effect),
+                )
+            }
+            TypeDiagnosticKind::GenericEffectProvided(found) => {
+                help = Some(match &found.instead {
+                    ProvidedInstead::Named { name, item } => format!(
+                        "name the item, like `{name} = {item}`, and pass `{name}` to what uses it"
+                    ),
+                    ProvidedInstead::Capability { label: Some(label) } => format!(
+                        "pass the capability directly, or declare a label, like `effect Hits of {label}` and write `Hits by ...`"
+                    ),
+                    ProvidedInstead::Capability { label: None } => {
+                        "pass the capability directly instead of providing it by name".to_owned()
+                    }
+                    ProvidedInstead::LayerParameter => {
+                        "take the capability as a parameter of the layer".to_owned()
+                    }
+                });
+                note = found.is_state.then(|| TEST_STATE_NOTE.to_owned());
+                (
+                    Severity::Warning,
+                    Some(code::GENERIC_EFFECT_PROVIDED),
+                    format!("providing `{}` by name is deprecated", found.effect),
+                )
+            }
+            TypeDiagnosticKind::TestHandlerWithoutStates { handler } => {
+                help = Some(test_handler_help(handler));
+                (
+                    Severity::Warning,
+                    Some(code::TEST_HANDLER_WITHOUT_STATES),
+                    format!(
+                        "from the next minor version, `{handler}` takes its states as arguments"
+                    ),
+                )
+            }
+            TypeDiagnosticKind::ServeWithoutBackground {
+                function,
+                request,
+                errors,
+            } => {
+                let form = |spawn: &str, errors: &str| {
+                    format!(
+                        "from the next minor version, write `fn {function}({request}: Request, {spawn}: use Spawn[{errors}, {{ Async, ProcessHost }}])`"
+                    )
+                };
+                help = Some(match errors {
+                    Some(errors) => {
+                        format!(
+                            "{}, and start tasks with `spawn.start`",
+                            form("spawn", errors)
+                        )
+                    }
+                    None => form("_spawn", "{}"),
+                });
+                (
+                    Severity::Warning,
+                    Some(code::SERVE_WITHOUT_BACKGROUND),
+                    "from the next minor version, the app of `Http.serve` takes the capability of its background"
+                        .to_owned(),
+                )
+            }
             TypeDiagnosticKind::NotImmediate {
                 effects,
                 sets,
@@ -2131,6 +2250,18 @@ impl Diagnostic {
             is_dyn: used.is_dyn,
         };
         let effect = &used.provide;
+        if used.is_generic {
+            let handler = &used.handler;
+            let name = effect.split('[').next().unwrap_or(effect);
+            let form = if used.is_dyn {
+                format!("take a capability as a parameter of `{handler}`")
+            } else {
+                format!("make `{handler}` a `dyn handler`, and take a capability as a parameter")
+            };
+            return out.with_help(format!(
+                "{form}, like `x: use {effect}`, or open a handler of `{name}` as a named item around its `provide`"
+            ));
+        }
         let out = out.with_help(bind_before_provide(&bind_in, "x", effect));
         if !used.through {
             return out;

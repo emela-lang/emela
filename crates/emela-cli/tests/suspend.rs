@@ -179,7 +179,11 @@ fn main() {
     );
     let (code, stdout, stderr) = project.emela(&["run"]);
     assert_eq!(
-        (code, stdout.as_str(), stderr.as_str()),
+        (
+            code,
+            stdout.as_str(),
+            crate::without_by_name_warnings(&stderr),
+        ),
         (
             Some(101),
             "before\n",
@@ -542,7 +546,7 @@ fn passes() {
     let (code, stdout, stderr) = project.emela(&["test", "--reporter", "plain"]);
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert_eq!(
-        stderr,
+        crate::without_by_name_warnings(&stderr),
         "\"released the first\"\n\"released the second\"\n\"the third\"\n"
     );
     for line in [

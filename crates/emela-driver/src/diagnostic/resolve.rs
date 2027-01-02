@@ -399,6 +399,7 @@ impl Diagnostic {
                     emela_resolve::UseRewrite::Named { name } => format!(
                         "write `{name} <- {effect}`, or bind it: `with {name} = {effect} {{ ... }}`"
                     ),
+                    emela_resolve::UseRewrite::Capability(example) => example.help(),
                 });
                 (
                     Severity::Error,
