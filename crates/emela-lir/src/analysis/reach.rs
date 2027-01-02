@@ -344,7 +344,7 @@ fn handler_ops_of(f: &Function) -> FxHashMap<VarId, Vec<Op>> {
     // none, so the walk cannot follow them; a handler operation is always a `let` in practice).
     let mut defs: FxHashMap<VarId, &Stmt> = FxHashMap::default();
     for (_, stmt) in f.stmts.iter() {
-        if let Some(dst) = stmt.dst() {
+        for dst in stmt.defs() {
             defs.insert(dst, stmt);
         }
     }
@@ -406,22 +406,8 @@ fn use_counts(f: &Function) -> (FxHashMap<VarId, usize>, FxHashMap<VarId, usize>
         }
     }
     for (_, seq) in f.seqs.iter() {
-        match &seq.term {
-            Term::Yield(Some(o)) | Term::Return(Some(o)) | Term::Fail(o) => {
-                add_operand(&mut uses, o);
-            }
-            Term::Break { value: Some(o), .. } => add_operand(&mut uses, o),
-            Term::Recur(args) => {
-                for o in args {
-                    add_operand(&mut uses, o);
-                }
-            }
-            Term::Defect(msg, _) => add_operand(&mut uses, msg),
-            Term::Yield(None)
-            | Term::Return(None)
-            | Term::Break { value: None, .. }
-            | Term::Unwind
-            | Term::Unreachable => {}
+        for o in seq.term.operands() {
+            add_operand(&mut uses, o);
         }
     }
     // A handler value names each operation closure once; count those separately from the other

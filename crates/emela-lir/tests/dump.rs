@@ -66,7 +66,7 @@ fn control() {
         );
         b.term(Term::Yield(Some(v.into())));
     });
-    b.term(Term::Return(Some(r.into())));
+    b.term(Term::Return(vec![r.into()]));
     m.add(b.finish());
 
     // fn area(s: Shape) -> Float: a tag switch without default, with fields.
@@ -88,7 +88,7 @@ fn control() {
             TypeId::FLOAT,
             prim(PrimOp::Mul, PrimTy::F64, vec![r.into(), r.into()]),
         );
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     let rect = b.seq(|b| {
         let w = b.assign(
@@ -114,7 +114,7 @@ fn control() {
             TypeId::FLOAT,
             prim(PrimOp::Mul, PrimTy::F64, vec![w.into(), h.into()]),
         );
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     b.switch(
         None,
@@ -188,8 +188,8 @@ fn control() {
         TypeId::BOOL,
         prim(PrimOp::Gt, PrimTy::I32, vec![k.into(), int(1)]),
     );
-    b.if_(None, big, |b| b.term(Term::Return(Some(t.into()))), |_| {});
-    b.term(Term::Return(Some(c.into())));
+    b.if_(None, big, |b| b.term(Term::Return(vec![t.into()])), |_| {});
+    b.term(Term::Return(vec![c.into()]));
     m.add(b.finish());
 
     // fn first_positive(xs: List[Int]) -> Int: list operations, block / break, protect.
@@ -263,7 +263,7 @@ fn control() {
             );
         },
     );
-    b.term(Term::Return(Some(out.into())));
+    b.term(Term::Return(vec![out.into()]));
     m.add(b.finish());
 
     insta::assert_snapshot!(checked_dump(&m));
@@ -321,7 +321,7 @@ fn data_and_calls() {
         },
         |_| {},
     );
-    b.term(Term::Return(Some(n.into())));
+    b.term(Term::Return(vec![n.into()]));
     m.define(checked, b.finish());
 
     // fn parse_or(s: String, default: Int) -> Int: failure edges to a block and outward.
@@ -351,7 +351,7 @@ fn data_and_calls() {
                 on_fail: Some(OnFail::Propagate),
             },
         );
-        b.term(Term::Return(Some(y.into())));
+        b.term(Term::Return(vec![y.into()]));
     });
     let input = b.assign(
         "input",
@@ -375,10 +375,10 @@ fn data_and_calls() {
     b.if_(
         None,
         not_empty,
-        |b| b.term(Term::Return(Some(default.into()))),
+        |b| b.term(Term::Return(vec![default.into()])),
         |_| {},
     );
-    b.term(Term::Return(Some(int(0))));
+    b.term(Term::Return(vec![int(0)]));
     m.add(b.finish());
 
     // fn values() -> (Int, String): constants of every kind, tuples, lists, Option.
@@ -451,13 +451,13 @@ fn data_and_calls() {
         Value::Tuple(vec![first.into(), joined.into()]),
     );
     let _ = (big, neg, yes, some, none, xs);
-    b.term(Term::Return(Some(u.into())));
+    b.term(Term::Return(vec![u.into()]));
     m.add(b.finish());
 
     // const fn answer() -> Int
     let mut b = FnBuilder::new(&m.core, "answer");
     b.set_ret(TypeId::INT).set_constant();
-    b.term(Term::Return(Some(int(42))));
+    b.term(Term::Return(vec![int(42)]));
     m.add(b.finish());
 
     insta::assert_snapshot!(checked_dump(&m));
@@ -515,7 +515,7 @@ fn closures_effects_fibers() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(None));
+    b.term(Term::Return(vec![]));
     m.define(greet, b.finish());
 
     // fn run(ev: evidence, prefix: String) -> Int: a handler value of closures, an extended
@@ -542,12 +542,12 @@ fn closures_effects_fibers() {
                 args: vec![s.into()],
             },
         );
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
     });
     let print_error = b.var("print_error", fx.string_to_unit);
     let text2 = b.var("text", TypeId::STRING);
     b.closure(print_error, vec![text2], vec![], false, |b| {
-        b.term(Term::Return(None))
+        b.term(Term::Return(vec![]))
     });
     let h = b.assign(
         "h",
@@ -595,7 +595,7 @@ fn closures_effects_fibers() {
             TypeId::INT,
             prim(PrimOp::Add, PrimTy::I32, vec![x.into(), int(1)]),
         );
-        b.term(Term::Return(Some(y.into())));
+        b.term(Term::Return(vec![y.into()]));
     });
     let r = b.var("r", TypeId::INT);
     b.let_(
@@ -607,7 +607,7 @@ fn closures_effects_fibers() {
             on_fail: None,
         },
     );
-    b.term(Term::Return(Some(r.into())));
+    b.term(Term::Return(vec![r.into()]));
     m.add(b.finish());
 
     // suspend fn spawn(scope: any, f: fn() -> Int) -> Int: fiber operations, a suspending
@@ -642,7 +642,7 @@ fn closures_effects_fibers() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(w.into())));
+        b.term(Term::Return(vec![w.into()]));
     });
     b.block(None, "skip", |b, skip| {
         b.term(Term::Break {
@@ -650,7 +650,7 @@ fn closures_effects_fibers() {
             value: None,
         })
     });
-    b.term(Term::Return(Some(v.into())));
+    b.term(Term::Return(vec![v.into()]));
     m.define(spawn, b.finish());
 
     // fn reraise(cause: any) -> Never fails: an operation that may fail, then unreachable.

@@ -51,6 +51,7 @@ use rustc_hash::FxHashMap;
 use emela_core::Type;
 use emela_core::opt::reduce::may_hold_finalizer;
 
+use super::multi_return::optional_parts;
 use super::reuse::by_value;
 use super::sra::{rewrite_stmt, rewrite_term};
 use crate::heap::compact;
@@ -77,6 +78,7 @@ pub(crate) fn run(m: &mut Module) -> u32 {
             f: f.clone(),
             uses,
             views: views(f),
+            optional: optional_parts(m, f),
             renames: FxHashMap::default(),
             moved: 0,
         };
@@ -95,7 +97,7 @@ pub(crate) fn run(m: &mut Module) -> u32 {
 }
 
 /// How often a variable is used, and how many of the uses read a field.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 struct Uses {
     reads: u32,
     others: u32,
@@ -129,12 +131,7 @@ pub(super) fn stmt_uses(stmt: &Stmt, mut use_: impl FnMut(VarId)) {
 }
 
 pub(super) fn term_uses(term: &Term, use_: impl FnMut(VarId)) {
-    match term {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => operand_uses(v, use_),
-        Term::Fail(v) | Term::Defect(v, _) => operand_uses([v], use_),
-        Term::Recur(args) => operand_uses(args, use_),
-        Term::Unwind | Term::Unreachable => {}
-    }
+    operand_uses(term.operands(), use_);
 }
 
 fn operand_uses<'a>(os: impl IntoIterator<Item = &'a Operand>, mut use_: impl FnMut(VarId)) {
@@ -181,6 +178,9 @@ struct Hoist<'a> {
     f: Function,
     uses: FxHashMap<VarId, Uses>,
     views: FxHashMap<VarId, VarId>,
+    /// The results of the calls that give an optional value: the ones that are valid only where
+    /// the first, the key, is true ([`super::multi_return`]).
+    optional: FxHashMap<VarId, Vec<VarId>>,
     /// The destination of a removed read → the variable that already holds the slot. The function
     /// is rewritten at the end, so until then each variable met is looked up here.
     renames: FxHashMap<VarId, VarId>,
@@ -209,8 +209,25 @@ impl Hoist<'_> {
         let mut i = 0;
         while let Some(&s) = self.f.seqs[id].stmts.get(i) {
             i += 1;
-            if let Some(d) = self.f.stmts[s].dst() {
+            let mut defs: Vec<VarId> = self.f.stmts[s].defs().collect();
+            if defs.first().is_some_and(|d| self.optional.contains_key(d)) {
+                defs.truncate(1);
+            }
+            for d in defs {
                 self.base(d, id, i);
+            }
+            if let Stmt::If {
+                cond: Operand::Var(c),
+                then,
+                ..
+            } = self.f.stmts[s]
+            {
+                for d in self.optional.get(&c).cloned().unwrap_or_default() {
+                    let (all, here) = (self.uses.get(&d).copied(), self.uses_in_seq(d, then));
+                    if all.is_some_and(|all| all == here) {
+                        self.base(d, then, 0);
+                    }
+                }
             }
             if let Stmt::Loop { vars, body, .. } = &self.f.stmts[s] {
                 let body = *body;

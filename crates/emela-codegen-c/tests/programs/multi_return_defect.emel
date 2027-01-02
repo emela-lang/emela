@@ -1,0 +1,19 @@
+# A defect in a function that returns a pair, whose caller holds values of its own.
+
+fn cut(xs: List[Int], n: Int) -> (String, List[Int]) {
+  xs match {
+    [x, ..rest] where x != n -> cut(rest, n)
+    _                        -> ("cut #{100 / n}", xs)
+  }
+}
+
+fn use_cut(xs: List[Int], n: Int, name: String) -> String {
+  (s, rest) = cut(xs, n)
+  "#{name}#{s}#{List.length(rest)}#{List.length(xs)}"
+}
+
+fn main() {
+  dbg(use_cut([1, 2, 3], 2, "a#{1}"))
+  dbg(use_cut([1, 0, 3], 0, "b#{2}"))
+  ()
+}

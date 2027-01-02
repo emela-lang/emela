@@ -115,10 +115,10 @@ impl Builder<'_> {
                     self.internal(format!("yield without a target in {}", cx.f.name));
                 }
             }
-            Term::Return(v) => {
+            Term::Return(vs) => {
                 // A flattened function's result is one wasm result per leaf, so the operand must
                 // push exactly as many values as the signature declares.
-                let width = v.as_ref().map_or(0, |o| Self::operand_width(cx, o));
+                let width: usize = vs.iter().map(|o| Self::operand_width(cx, o)).sum();
                 if width != cx.ret_leaves.len() {
                     self.internal(format!(
                         "return of {width} values from {} with {} results",
@@ -127,7 +127,7 @@ impl Builder<'_> {
                     ));
                     return;
                 }
-                if let Some(v) = v {
+                for v in vs {
                     self.operand(cx, ins, v);
                 }
                 ins.return_();
@@ -209,6 +209,7 @@ impl Builder<'_> {
         match stmt {
             Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_defect,
                 on_suspend,
@@ -225,7 +226,7 @@ impl Builder<'_> {
                     cx.f.name
                 );
                 cx.cell = cx.f.reuse.get(&id).copied();
-                self.value(cx, ins, dst, &value);
+                self.let_value(cx, ins, dst, &dsts, &value);
                 if cx.cell.take().is_some() {
                     self.internal(format!("a value that takes no cell in {}", cx.f.name));
                 }
@@ -1143,33 +1144,13 @@ impl Builder<'_> {
     ) {
         match callee {
             Callee::Direct(g) => {
-                let m = self.m;
-                let f = &m.functions[*g];
+                let f = &self.m.functions[*g];
                 // The result of a flattened function is one wasm result per scalar leaf.
                 let ret_leaves = self.leaves(f.ret).map(|l| l.to_vec());
                 let ret = self.repr(f.ret);
-                // The arguments must push exactly the parameters the signature declares: one
-                // value per scalar leaf of a by-value parameter, one for any other.
-                let expected: usize = f
-                    .params
-                    .iter()
-                    .map(|&p| self.leaves(f.vars[p].ty).map_or(1, |l| l.len()))
-                    .sum();
-                let pushed: usize = args.iter().map(|a| Self::operand_width(cx, a)).sum();
-                if pushed != expected {
-                    let (callee, caller) = (f.name.clone(), cx.f.name.clone());
-                    self.internal(format!(
-                        "{callee} takes {expected} wasm arguments in {caller} but the call \
-                         pushes {pushed}"
-                    ));
-                    return;
+                if self.direct_call(cx, ins, *g, args) {
+                    self.assign_result(cx, ins, dst, ret, ret_leaves);
                 }
-                for a in args {
-                    self.operand(cx, ins, a);
-                }
-                let index = self.fn_index(*g);
-                ins.call(index);
-                self.assign_result(cx, ins, dst, ret, ret_leaves);
             }
             Callee::Indirect(c) => {
                 let fty = match self.core().ty(cx.f.vars[*c].ty) {
@@ -1193,6 +1174,67 @@ impl Builder<'_> {
                 let ret = self.repr(def.ret);
                 self.op_call(cx, ins, dst, *handler, *op, args, ret, &def);
             }
+        }
+    }
+
+    /// Calls `g` and leaves its results on the stack. Returns false after an internal error.
+    fn direct_call(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        g: FnId,
+        args: &[Operand],
+    ) -> bool {
+        let m = self.m;
+        let f = &m.functions[g];
+        // The arguments must push exactly the parameters the signature declares: one value per
+        // scalar leaf of a by-value parameter, one for any other.
+        let expected: usize = f
+            .params
+            .iter()
+            .map(|&p| self.leaves(f.vars[p].ty).map_or(1, |l| l.len()))
+            .sum();
+        let pushed: usize = args.iter().map(|a| Self::operand_width(cx, a)).sum();
+        if pushed != expected {
+            let (callee, caller) = (f.name.clone(), cx.f.name.clone());
+            self.internal(format!(
+                "{callee} takes {expected} wasm arguments in {caller} but the call pushes {pushed}"
+            ));
+            return false;
+        }
+        for a in args {
+            self.operand(cx, ins, a);
+        }
+        let index = self.fn_index(g);
+        ins.call(index);
+        true
+    }
+
+    /// The value of a `let` into its destination, or its destinations
+    /// ([`Function::results`](emela_lir::Function::results)).
+    pub(super) fn let_value(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        dst: Option<VarId>,
+        dsts: &[VarId],
+        value: &Value,
+    ) {
+        match value {
+            Value::Call {
+                callee: Callee::Direct(g),
+                args,
+                ..
+            } if !dsts.is_empty() => {
+                if self.direct_call(cx, ins, *g, args) {
+                    // The last result is on top of the stack.
+                    for &d in dsts.iter().rev() {
+                        let repr = cx.f.vars[d].repr;
+                        self.assign(cx, ins, Some(d), repr);
+                    }
+                }
+            }
+            _ => self.value(cx, ins, dst, value),
         }
     }
 

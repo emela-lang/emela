@@ -383,14 +383,7 @@ pub(crate) fn term_consumes_in(f: &Function, t: &Term, loop_vars: Option<&[VarId
 
 /// The values a terminator consumes (conservative when loop context is absent).
 pub(crate) fn term_consumes(f: &Function, t: &Term) -> Vec<VarId> {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            operand_vars(f, &v.iter().collect::<Vec<_>>())
-        }
-        Term::Fail(v) | Term::Defect(v, _) => operand_vars(f, &[v]),
-        Term::Recur(args) => operand_vars(f, &args.iter().collect::<Vec<_>>()),
-        Term::Unwind | Term::Unreachable => Vec::new(),
-    }
+    operand_vars(f, &t.operands().iter().collect::<Vec<_>>())
 }
 
 /// The counted variables a terminator reads (both consumed and borrowed `recur` arguments).
@@ -570,7 +563,7 @@ impl<'a> Counter<'a> {
         keep_alive: &Set,
     ) -> Set {
         let stmt = &f.stmts[s];
-        if let Some(d) = stmt.dst() {
+        for d in stmt.defs() {
             after.remove(&d);
         }
         match stmt {
@@ -678,7 +671,7 @@ impl<'a> Counter<'a> {
     /// [`Self::live_stmt`] from the recorded liveness of nested sequences.
     fn live_before(&self, f: &Function, s: StmtId, mut after: Set) -> Set {
         let stmt = &f.stmts[s];
-        if let Some(d) = stmt.dst() {
+        for d in stmt.defs() {
             after.remove(&d);
         }
         match stmt {
@@ -845,12 +838,12 @@ impl<'a> Counter<'a> {
         let stmt = f.stmts[s].clone();
         let dst = stmt.dst().filter(|&d| counted(f, d));
         match &stmt {
-            Stmt::Let { value, .. } => {
+            Stmt::Let { dsts, value, .. } => {
                 let uses = self.uses(f, value);
                 let (fail, defect) = landings(&stmt);
                 // Live after the uses, on any way on.
                 let mut live_on: Set = after.clone();
-                if let Some(d) = dst {
+                for d in stmt.defs() {
                     live_on.remove(&d);
                 }
                 if let Some((e, body)) = fail {
@@ -921,6 +914,8 @@ impl<'a> Counter<'a> {
                         owned.insert(d);
                     }
                 }
+                // Not before the landings: a call that fails or defects gives no results.
+                owned.extend(dsts.iter().copied().filter(|&d| counted(f, d)));
             }
             Stmt::Dup(_) | Stmt::Drop(_) => out.push(s),
             Stmt::If { then, else_, .. } => {

@@ -243,26 +243,15 @@ fn uses(f: &Function) -> FxHashMap<VarId, Uses> {
         }
     }
 
-    fn term(t: &Term, uses: &mut FxHashMap<VarId, Uses>) {
-        let mut operand = |o: &Operand| operand(uses, o);
-        match t {
-            Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-                if let Some(v) = v {
-                    operand(v);
-                }
-            }
-            Term::Fail(v) | Term::Defect(v, _) => operand(v),
-            Term::Recur(args) => args.iter().for_each(&mut operand),
-            Term::Unwind | Term::Unreachable => {}
-        }
-    }
-
     let mut uses = FxHashMap::default();
     for (_, seq) in f.seqs.iter() {
         for &id in &seq.stmts {
             stmt(f, id, &mut uses);
         }
-        term(&seq.term, &mut uses);
+        seq.term
+            .operands()
+            .iter()
+            .for_each(|o| operand(&mut uses, o));
     }
     uses
 }
@@ -278,6 +267,7 @@ fn plan(m: &Module, f: &Function, uses: &FxHashMap<VarId, Uses>) -> (Vec<Candida
                 value: Value::MakeClosure { function, captures },
                 on_defect,
                 on_suspend,
+                ..
             } = &f.stmts[id]
             else {
                 continue;
@@ -382,6 +372,7 @@ fn capture_reads(f: &Function) -> Option<Vec<VarId>> {
                     value,
                     on_defect,
                     on_suspend,
+                    ..
                 } => {
                     match value {
                         Value::EnvGet { env: e, index } => {
@@ -446,14 +437,7 @@ fn operand_uses(o: &Operand, v: VarId) -> bool {
 }
 
 fn term_uses(t: &Term, v: VarId) -> bool {
-    match t {
-        Term::Yield(o) | Term::Return(o) | Term::Break { value: o, .. } => {
-            o.as_ref().is_some_and(|o| operand_uses(o, v))
-        }
-        Term::Fail(o) | Term::Defect(o, _) => operand_uses(o, v),
-        Term::Recur(args) => args.iter().any(|o| operand_uses(o, v)),
-        Term::Unwind | Term::Unreachable => false,
-    }
+    t.operands().iter().any(|o| operand_uses(o, v))
 }
 
 /// Whether the call at `site` passes `record` as the environment of `target` and fits it.
@@ -473,6 +457,7 @@ fn fits_call(m: &Module, f: &Function, site: StmtId, record: VarId, target: FnId
             },
         on_defect,
         on_suspend,
+        ..
     } = &f.stmts[site]
     else {
         return false;

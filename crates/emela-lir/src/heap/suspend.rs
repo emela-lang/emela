@@ -179,6 +179,7 @@ fn insert_points(m: &Module, f: &mut Function, seq: SeqId) {
             let on_defect = landing.map(|l| clone_seq(f, l));
             out.push(f.stmts.alloc(Stmt::Let {
                 dst: None,
+                dsts: Vec::new(),
                 value: Value::Runtime {
                     op: RuntimeOp::Point,
                     args: Vec::new(),

@@ -109,7 +109,7 @@ fn local_view(fx: &mut Fixture) -> FnId {
         b.stmt(Stmt::Drop(t));
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     })
 }
 
@@ -163,7 +163,7 @@ fn a_root_dropped_before_the_paired_drop_deopts() {
         b.stmt(Stmt::Drop(root));
         let h = b.assign("h", TypeId::INT, Value::ListHead(t));
         b.stmt(Stmt::Drop(t));
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     });
     let before = snapshot(&mut fx.m, id);
     let stats = run(&mut fx.m, true);
@@ -205,7 +205,7 @@ fn view_released_on_one_arm(
         b.stmt(Stmt::Drop(t));
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     })
 }
 
@@ -216,7 +216,7 @@ fn a_view_released_on_an_arm_that_leaves_is_elided() {
     let mut fx = Fixture::new();
     let id = view_released_on_one_arm(&mut fx, |b, root, _, h| {
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     });
     let stats = run(&mut fx.m, true);
     assert_eq!(stats.rc_borrow_pairs, 1, "{stats:?}");
@@ -265,6 +265,7 @@ fn a_frame_that_saves_the_root_deopts() {
         // root.
         b.stmt(Stmt::Let {
             dst: None,
+            dsts: Vec::new(),
             value: Value::Fiber {
                 op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
                 args: Vec::new(),
@@ -280,7 +281,7 @@ fn a_frame_that_saves_the_root_deopts() {
         b.stmt(Stmt::Drop(t));
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     });
     let before = snapshot(&mut fx.m, id);
     let stats = run(&mut fx.m, true);
@@ -299,7 +300,7 @@ fn a_call_that_consumes_the_view_deopts() {
         let p = b.param("p", list);
         let n = b.assign("n", TypeId::INT, Value::ListIsEmpty(p));
         b.stmt(Stmt::Drop(p));
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
     });
     let id = fx.build("call", |b| {
         b.set_ret(TypeId::INT);
@@ -325,7 +326,7 @@ fn a_call_that_consumes_the_view_deopts() {
         );
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(n.into())));
+        b.term(Term::Return(vec![n.into()]));
     });
     let before = snapshot(&mut fx.m, id);
     let stats = run(&mut fx.m, true);
@@ -383,6 +384,7 @@ fn array_set_on_the_view_deopts() {
     let set = b.var("set", array);
     b.stmt(Stmt::Let {
         dst: Some(set),
+        dsts: Vec::new(),
         value: Value::Builtin {
             op: Builtin::ArraySet,
             args: vec![v.into(), Const::Int(0).into(), Const::Int(3).into()],
@@ -400,7 +402,7 @@ fn array_set_on_the_view_deopts() {
         },
     );
     b.stmt(Stmt::Drop(root));
-    b.term(Term::Return(Some(i.into())));
+    b.term(Term::Return(vec![i.into()]));
     let mut f = b.finish();
     f.defects = true;
     let id = fx.m.add(f);
@@ -435,7 +437,7 @@ fn the_remaining_drops_keep_their_order() {
         b.stmt(Stmt::Drop(r));
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     });
     let order = |text: &str| {
         text.lines()

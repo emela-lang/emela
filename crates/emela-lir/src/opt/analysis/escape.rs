@@ -288,11 +288,7 @@ impl Walk<'_> {
             // `yield`, `break` and `recur` give values to a compound statement or a loop inside
             // the same function, so those values stay local. The summary follows them separately,
             // through the result of the compound statement ([`Walk::results`]).
-            Term::Return(v) => {
-                if let Some(v) = v {
-                    self.operands(std::slice::from_ref(v));
-                }
-            }
+            Term::Return(vs) => self.operands(vs),
             Term::Fail(v) | Term::Defect(v, _) => {
                 self.operands(std::slice::from_ref(v));
             }
@@ -311,6 +307,7 @@ impl Walk<'_> {
                 value,
                 on_defect,
                 on_suspend,
+                ..
             } => {
                 self.value(f, *dst, value);
                 if let Some(suspend) = on_suspend {
@@ -768,7 +765,7 @@ mod tests {
         let (id, _) = fx.build("id", |b| {
             b.set_ret(pair);
             let x = b.param("x", pair);
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -781,7 +778,7 @@ mod tests {
             b.set_ret(TypeId::INT);
             let x = b.param("x", pair);
             let a = b.assign("a", TypeId::INT, Value::TupleGet { base: x, index: 0 });
-            b.term(Term::Return(Some(a.into())));
+            b.term(Term::Return(vec![a.into()]));
         });
         assert_eq!(fx.params(id), vec![false]);
     }
@@ -801,7 +798,7 @@ mod tests {
                     tail: None,
                 },
             );
-            b.term(Term::Return(Some(xs.into())));
+            b.term(Term::Return(vec![xs.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -812,7 +809,7 @@ mod tests {
         let (pair, thunk) = (fx.pair, fx.thunk);
         let (g, ()) = fx.build("g", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (id, _) = fx.build("capture", |b| {
             let x = b.param("x", pair);
@@ -824,7 +821,7 @@ mod tests {
                     captures: vec![x],
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -834,7 +831,7 @@ mod tests {
         let mut fx = Fixture::new();
         let (id, _) = fx.build("any", |b| {
             b.param("x", TypeId::ANY);
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -846,7 +843,7 @@ mod tests {
         let (id, _) = fx.build("id", |b| {
             b.set_ret(pair);
             let x = b.param("x", pair);
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         let (caller, _) = fx.build("caller", |b| {
             let x = b.param("x", pair);
@@ -859,7 +856,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(caller), vec![true]);
     }
@@ -871,7 +868,7 @@ mod tests {
         let (id, _) = fx.build("ignore", |b| {
             b.set_ret(TypeId::INT);
             b.param("x", pair);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (caller, _) = fx.build("caller", |b| {
             let x = b.param("x", pair);
@@ -884,7 +881,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(caller), vec![false]);
     }
@@ -905,7 +902,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(id), vec![false, true]);
     }
@@ -928,7 +925,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(caller), vec![true]);
     }
@@ -952,12 +949,12 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(Some(r.into())));
+            b.term(Term::Return(vec![r.into()]));
         });
         fx.define(pong, |b| {
             b.set_ret(pair);
             let y = b.param("y", pair);
-            b.term(Term::Return(Some(y.into())));
+            b.term(Term::Return(vec![y.into()]));
         });
         assert_eq!(fx.params(ping), vec![true]);
         assert_eq!(fx.params(pong), vec![true]);
@@ -981,7 +978,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         fx.define(b_id, |b| {
             let y = b.param("y", pair);
@@ -994,7 +991,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(None));
+            b.term(Term::Return(vec![]));
         });
         assert_eq!(fx.params(a), vec![false]);
         assert_eq!(fx.params(b_id), vec![false]);
@@ -1014,7 +1011,7 @@ mod tests {
                 |b| b.term(Term::Yield(Some(x.into()))),
                 |b| b.term(Term::Yield(Some(x.into()))),
             );
-            b.term(Term::Return(Some(y.into())));
+            b.term(Term::Return(vec![y.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -1033,7 +1030,7 @@ mod tests {
                     value: Some(x.into()),
                 });
             });
-            b.term(Term::Return(Some(y.into())));
+            b.term(Term::Return(vec![y.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -1050,7 +1047,7 @@ mod tests {
             b.loop_(Some(y), vec![(v, x.into())], |b| {
                 b.term(Term::Yield(Some(v.into())));
             });
-            b.term(Term::Return(Some(y.into())));
+            b.term(Term::Return(vec![y.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -1061,7 +1058,7 @@ mod tests {
         let pair = fx.pair;
         let (g, ()) = fx.build("suspend_once", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (id, _) = fx.build("live", |b| {
             b.set_suspends();
@@ -1076,7 +1073,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         assert_eq!(fx.params(id), vec![true]);
     }
@@ -1087,7 +1084,7 @@ mod tests {
         let pair = fx.pair;
         let (g, ()) = fx.build("suspend_again", |b| {
             b.set_ret(TypeId::INT);
-            b.term(Term::Return(Some(int(0))));
+            b.term(Term::Return(vec![int(0)]));
         });
         let (id, _) = fx.build("dead", |b| {
             b.set_suspends();
@@ -1103,7 +1100,7 @@ mod tests {
                     on_fail: None,
                 },
             );
-            b.term(Term::Return(Some(a.into())));
+            b.term(Term::Return(vec![a.into()]));
         });
         assert_eq!(fx.params(id), vec![false]);
     }
@@ -1115,7 +1112,7 @@ mod tests {
         fx.build("id", |b| {
             b.set_ret(pair);
             let x = b.param("x", pair);
-            b.term(Term::Return(Some(x.into())));
+            b.term(Term::Return(vec![x.into()]));
         });
         let first = fx.summary();
         let second = fx.summary();
@@ -1147,7 +1144,7 @@ mod tests {
         let (id, t) = fx.build("ret", |b| {
             b.set_ret(pair);
             let t = b.assign("t", pair, Value::Tuple(vec![int(1), int(2)]));
-            b.term(Term::Return(Some(t.into())));
+            b.term(Term::Return(vec![t.into()]));
             t
         });
         let sets = analyze(&fx.m).known().expect("the analysis answers");

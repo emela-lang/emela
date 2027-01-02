@@ -50,6 +50,7 @@ impl<'s> Lower<'s> {
         let dst = self.new_var(hint, ty);
         self.push(Stmt::Let {
             dst,
+            dsts: Vec::new(),
             value,
             on_defect: None,
             on_suspend: None,
@@ -244,7 +245,7 @@ impl<'s> Lower<'s> {
         if self.ty(ft.ret) == &Type::Never {
             self.term(Term::Unreachable);
         } else {
-            self.term(Term::Return(Some(value)));
+            self.term(Term::Return(vec![value]));
         }
         let body = self.close();
         self.fail = fail;
@@ -256,6 +257,7 @@ impl<'s> Lower<'s> {
         let dst = self.var("f", boxed_ty);
         self.push(Stmt::Let {
             dst: Some(dst),
+            dsts: Vec::new(),
             value: Value::Closure(Box::new(Closure {
                 params,
                 captures: Vec::new(),
@@ -499,7 +501,7 @@ impl<'s> Lower<'s> {
         }
         self.open();
         if let Ok(v) = self.expr(body) {
-            self.term(Term::Return(v.op));
+            self.term(Term::Return(v.op.into_iter().collect()));
         }
         let body = self.close();
         self.fail = fail;
@@ -509,6 +511,7 @@ impl<'s> Lower<'s> {
         // calls of a function value follow its type.
         self.push(Stmt::Let {
             dst: Some(dst),
+            dsts: Vec::new(),
             value: Value::Closure(Box::new(Closure {
                 params: ps,
                 captures: Vec::new(),

@@ -283,6 +283,10 @@ pub fn compile_with_wasm_options(
         .map(|id| emela_lir::FnId::from_raw(la_arena::RawIdx::from(u32::from(id.into_raw()))))
         .collect();
     let mut lir = emela_lir::from_core(mono).map_err(|errors| internal("from_core", errors))?;
+    // The output calls a test or a copy of `main` as a host calls an exported function.
+    for root in entry.roots() {
+        lir.functions[root].exported = true;
+    }
     // Reachability is target-independent (emela-lir), computed on the Flow IR here for the
     // diagnostics: the `suspend fn` check reports a construct the target cannot emit before the
     // Heap IR passes run. The emitter walks the Heap IR again with the same analysis, so body

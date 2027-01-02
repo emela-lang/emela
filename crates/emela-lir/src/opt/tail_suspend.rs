@@ -78,8 +78,8 @@ fn sequence(
     }
     let seq = &f.seqs[id];
     let result = match &seq.term {
-        Term::Return(v) => v,
-        Term::Yield(v) if returned => v,
+        Term::Return(vs) if f.results.is_none() => vs.first(),
+        Term::Yield(v) if returned => v.as_ref(),
         _ => return,
     };
     let Some(&last) = seq.stmts.last() else {
@@ -91,9 +91,10 @@ fn sequence(
             value,
             on_defect,
             on_suspend,
+            ..
         } if may_suspend(value) => {
             if on_suspend.as_ref().is_none_or(|edge| edge.saved.is_empty())
-                && gives(result.as_ref(), *dst)
+                && gives(result, *dst)
                 && has_result_type(m, f, *dst, value)
                 && passes_failure_on(f, value)
                 && on_defect.is_none_or(|landing| {
@@ -106,7 +107,7 @@ fn sequence(
         }
         Stmt::If {
             dst, then, else_, ..
-        } if gives(result.as_ref(), *dst) => {
+        } if gives(result, *dst) => {
             sequence(m, f, *then, true, seen, out);
             sequence(m, f, *else_, true, seen, out);
         }
@@ -115,12 +116,12 @@ fn sequence(
             cases,
             default,
             ..
-        } if gives(result.as_ref(), *dst) => {
+        } if gives(result, *dst) => {
             for body in cases.iter().map(|c| c.body).chain(*default) {
                 sequence(m, f, body, true, seen, out);
             }
         }
-        Stmt::Block { dst, body, .. } if gives(result.as_ref(), *dst) => {
+        Stmt::Block { dst, body, .. } if gives(result, *dst) => {
             sequence(m, f, *body, true, seen, out);
         }
         _ => {}

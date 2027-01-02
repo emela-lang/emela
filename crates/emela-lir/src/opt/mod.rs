@@ -40,6 +40,7 @@
 //! | [`sra`] | [`Stats::sra_tuples`], [`Stats::sra_records`] | [`run_mid`] | tuples, and records with [`LirRules::sra_records`] (C5/PR-043), on by default |
 //! | [`devirt`] | [`Stats::devirt`] | [`run_mid`] | closure records only called in their function (E5/PR-037), on by default |
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
+//! | [`multi_return`] | [`Stats::multi_returns`], [`Stats::multi_return_boxes`] | [`run_mid`] | a function that makes the `Option`, tuple or record it returns gives the parts to its callers without a cell. [`LirRules::multi_return_words`], 2 by default |
 //! | [`field_reads`] | [`Stats::field_reads`] | [`run_mid`] | the reads of a record or tuple move in front of the first statement that consumes one of its fields. [`LirRules::field_reads`], on by default |
 //! | [`rc`] cleanup | [`Stats::rc_pairs`], [`Stats::rc_borrow_pairs`] | [`run_heap`] | `dup`/`drop` pairs, with the local-base borrow elision on by default ([`LirRules::rc_borrow`], C1/PR-025) |
 //! | drop specialisation | [`Stats::drop_specialized`], [`Stats::drop_deopts`] | [`run_heap`] | a type-directed block drop for reference-free values behind [`LirRules::drop_spec`], opt-in (C3/PR-027) until its measured size cost pays for a runtime gain |
@@ -66,7 +67,8 @@
 //!
 //! [`LirRules`] has one flag per LIR pass that exists today ([`array_loops`], [`sra`] with its
 //! record half, its [`devirt`] extension and its closure half ([`LirRules::sra_closures`],
-//! [`closure_sra`]), [`field_reads`], the `rc` cleanup with its local-base borrow elision ([`LirRules::rc_borrow`]), [`dce`], drop
+//! [`closure_sra`]), several results ([`LirRules::multi_return_words`], [`multi_return`]),
+//! [`field_reads`], the `rc` cleanup with its local-base borrow elision ([`LirRules::rc_borrow`]), [`dce`], drop
 //! specialisation ([`LirRules::drop_spec`], [`drop_spec`]), borrow inference
 //! ([`LirRules::borrow`], run by
 //! [`to_heap_with_options`](crate::to_heap_with_options) between `state_machines` and `insert_rc`),
@@ -74,7 +76,7 @@
 //! [`switch`]), and [`Options`] holds them. [`run_flow_with`], [`run_mid_with`] and
 //! [`run_heap_with`] take the options; [`run_flow`], [`run_mid`] and [`run_heap`] use
 //! [`Options::default`], which runs the loops over arrays, the M3 memory passes that pay for
-//! themselves — SRA, [`field_reads`], the `rc` cleanup with the local-base borrow elision, DCE and
+//! themselves — SRA, [`multi_return`], [`field_reads`], the `rc` cleanup with the local-base borrow elision, DCE and
 //! borrow inference — and the switch normalisation, which only joins identical bodies or removes
 //! a dispatch whose arms are all one body.
 //! Drop specialisation stays opt-in: with it on, the default build's native binary grew by up to
@@ -110,6 +112,7 @@ pub(crate) mod escape;
 mod field_reads;
 pub mod frame_prune;
 mod lvn;
+pub mod multi_return;
 mod rc;
 pub mod reuse;
 mod sra;
@@ -147,6 +150,10 @@ pub struct Stats {
     pub enum_sra: u32,
     /// Duplicate pure scalar expressions and constants folded by [`lvn`].
     pub lvn: u32,
+    /// Functions that [`multi_return`] made return the parts of their value.
+    pub multi_returns: u32,
+    /// Calls of such functions after which the value is made again.
+    pub multi_return_boxes: u32,
     /// Reads of a field that [`field_reads`] moved up, or replaced by an earlier read of the field.
     pub field_reads: u32,
     /// Closure records replaced by their captures (closure SRA, C5/PR-043), one per record.
@@ -218,6 +225,8 @@ impl Stats {
         self.sra_deopts += other.sra_deopts;
         self.enum_sra += other.enum_sra;
         self.lvn += other.lvn;
+        self.multi_returns += other.multi_returns;
+        self.multi_return_boxes += other.multi_return_boxes;
         self.field_reads += other.field_reads;
         self.sra_closures += other.sra_closures;
         self.sra_closure_deopts += other.sra_closure_deopts;
@@ -274,6 +283,11 @@ pub struct LirRules {
     /// [`devirt`](Self::devirt), whose direct calls it needs to find candidates. A reference
     /// capture or a suspending function is not covered (see the pass contract).
     pub sra_closures: bool,
+    /// Several results at [`run_mid`]: a function that returns an `Option`, a tuple or a record of
+    /// at most this many words returns the parts, without a cell ([`multi_return`]). 0 turns the
+    /// pass off. 2 by default, which a C compiler returns in registers; the measurement is in
+    /// `docs/optimization.md`.
+    pub multi_return_words: usize,
     /// Field-level ownership at [`run_mid`]: the reads of a record or tuple move in front of the
     /// first statement that consumes one of its fields, so that only the variable of the field
     /// holds it there ([`field_reads`]). On by default.
@@ -338,6 +352,7 @@ impl LirRules {
             sra_records: true,
             devirt: true,
             sra_closures: true,
+            multi_return_words: 2,
             field_reads: true,
             rc_cleanup: true,
             rc_borrow: true,
@@ -360,6 +375,7 @@ impl LirRules {
             sra_records: false,
             devirt: false,
             sra_closures: false,
+            multi_return_words: 0,
             field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,
@@ -375,7 +391,7 @@ impl LirRules {
 }
 
 impl Default for LirRules {
-    /// The passes that are on by default: SRA, the moves of [`field_reads`], the `rc` cleanup with
+    /// The passes that are on by default: SRA, [`multi_return`], the moves of [`field_reads`], the `rc` cleanup with
     /// the local-base borrow elision, DCE, borrow inference (the M3 memory passes that pay for themselves), the switch
     /// normalisation (E4), which only joins structurally identical bodies or removes a dispatch
     /// whose arms all run one body, and closure devirtualisation (E5) with closure SRA (C5). The
@@ -396,6 +412,7 @@ impl Default for LirRules {
             sra_records: true,
             devirt: true,
             sra_closures: true,
+            multi_return_words: 2,
             field_reads: true,
             rc_cleanup: true,
             rc_borrow: true,
@@ -413,7 +430,7 @@ impl Default for LirRules {
 /// The options of [`run_flow_with`], [`run_mid_with`] and [`run_heap_with`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// Which LIR passes to run. [`LirRules::default`] by default: SRA, the moves of
+    /// Which LIR passes to run. [`LirRules::default`] by default: SRA, [`multi_return`], the moves of
     /// [`field_reads`], the `rc` cleanup with the borrow elision, DCE, borrow inference, reuse, switch normalisation, and closure
     /// devirtualisation with closure SRA, with drop specialisation and reachability pruning off.
     pub rules: LirRules,
@@ -488,7 +505,9 @@ pub fn run_flow_with(m: &mut Module, options: Options) -> Stats {
 /// [`sra`] replaces non-escaping tuples here, and records when
 /// [`LirRules::sra_records`] is set; [`devirt`] makes the call of a closure record that is created
 /// and only called in the same function direct, and [`closure_sra`] then replaces such a record by
-/// its scalar captures when [`LirRules::sra_closures`] is set; [`field_reads`] runs last, on the
+/// its scalar captures when [`LirRules::sra_closures`] is set; [`multi_return`] makes functions
+/// return the parts of a value when [`LirRules::multi_return_words`] is not 0, after SRA has
+/// brought constructors to the returns; [`field_reads`] runs last, on the
 /// reads the others leave; `rc_cleanup` and [`dce`] run later, in [`run_heap`].
 ///
 /// This stage is the only one where these passes are sound: running them after `state_machines`
@@ -542,6 +561,9 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
     }
     if options.rules.sra && options.rules.dce {
         stats.lvn += lvn::run(m);
+    }
+    if options.rules.multi_return_words > 0 {
+        stats.merge(multi_return::run(m, options.rules.multi_return_words));
     }
     if options.rules.field_reads {
         stats.field_reads += field_reads::run(m);
@@ -720,9 +742,9 @@ mod tests {
         let n = b.assign("n", TypeId::INT, Value::Const(Const::Int(1)));
         let f = b.var("f", thunk);
         b.closure(f, vec![], vec![n], false, |b| {
-            b.term(Term::Return(Some(n.into())));
+            b.term(Term::Return(vec![n.into()]));
         });
-        b.term(Term::Return(None));
+        b.term(Term::Return(vec![]));
         let function = b.finish();
         let mut m = Module::new(core);
         m.add(function);
@@ -827,6 +849,8 @@ mod tests {
             sra_deopts: 1,
             enum_sra: 2,
             lvn: 1,
+            multi_returns: 1,
+            multi_return_boxes: 2,
             field_reads: 1,
             sra_closures: 1,
             sra_closure_deopts: 2,
@@ -859,6 +883,8 @@ mod tests {
             sra_deopts: 2,
             enum_sra: 3,
             lvn: 4,
+            multi_returns: 3,
+            multi_return_boxes: 1,
             field_reads: 2,
             sra_closures: 3,
             sra_closure_deopts: 1,
@@ -888,6 +914,8 @@ mod tests {
         assert_eq!(total.cell_fields, 7);
         assert_eq!(total.sra_tuples, 5);
         assert_eq!(total.sra_records, 5);
+        assert_eq!(total.multi_returns, 4);
+        assert_eq!(total.multi_return_boxes, 3);
         assert_eq!(total.field_reads, 3);
         assert_eq!(total.sra_deopts, 3);
         assert_eq!(total.enum_sra, 5);
@@ -931,6 +959,7 @@ mod tests {
                 && all.devirt
                 && all.dce
                 && all.sra_closures
+                && all.multi_return_words > 0
                 && all.field_reads
                 && all.drop_spec
                 && all.borrow
@@ -949,6 +978,7 @@ mod tests {
                 && default.tail_suspend
         );
         assert!(default.devirt && default.sra_closures && default.field_reads);
+        assert_eq!(default.multi_return_words, 2);
         assert!(default.reuse);
         assert!(!default.drop_spec);
         let none = LirRules::none();
@@ -961,6 +991,7 @@ mod tests {
                 && !none.rc_borrow
                 && !none.devirt
                 && !none.sra_closures
+                && none.multi_return_words == 0
                 && !none.field_reads
                 && !none.drop_spec
                 && !none.borrow

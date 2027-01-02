@@ -87,7 +87,7 @@ impl<'a> Copier<'a> {
     pub fn term(&mut self, out: &mut Function, t: &Term) -> Term {
         match t {
             Term::Yield(v) => Term::Yield(v.as_ref().map(|v| self.operand(out, v))),
-            Term::Return(v) => Term::Return(v.as_ref().map(|v| self.operand(out, v))),
+            Term::Return(vs) => Term::Return(self.operands(out, vs)),
             Term::Fail(v) => Term::Fail(self.operand(out, v)),
             Term::Break { label, value } => Term::Break {
                 label: self.label(out, *label),
@@ -105,6 +105,7 @@ impl<'a> Copier<'a> {
         let stmt = match &src.stmts[id] {
             Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_defect,
                 on_suspend,
@@ -117,6 +118,7 @@ impl<'a> Copier<'a> {
                 });
                 Stmt::Let {
                     dst: dst.map(|d| self.fresh(out, d)),
+                    dsts: dsts.iter().map(|&d| self.fresh(out, d)).collect(),
                     value,
                     on_defect,
                     on_suspend,
@@ -341,6 +343,7 @@ pub(crate) fn empty_like(f: &Function) -> Function {
     out.exported = f.exported;
     out.borrowed = f.borrowed.clone();
     out.ret = f.ret;
+    out.results = f.results.clone();
     out.fails = f.fails;
     out.suspends = f.suspends;
     out.constant = f.constant;
@@ -433,7 +436,7 @@ impl Cloner {
         let opt = |v: &Option<Operand>| v.as_ref().map(|v| self.operand(v));
         match t {
             Term::Yield(v) => Term::Yield(opt(v)),
-            Term::Return(v) => Term::Return(opt(v)),
+            Term::Return(vs) => Term::Return(vs.iter().map(|v| self.operand(v)).collect()),
             Term::Fail(v) => Term::Fail(self.operand(v)),
             Term::Break { label, value } => Term::Break {
                 label: self.labels.get(label).copied().unwrap_or(*label),
@@ -450,6 +453,7 @@ impl Cloner {
         let stmt = match f.stmts[id].clone() {
             Stmt::Let {
                 dst,
+                dsts,
                 mut value,
                 on_defect,
                 on_suspend,
@@ -475,6 +479,7 @@ impl Cloner {
                 let on_defect = on_defect.map(|l| self.seq(f, l));
                 Stmt::Let {
                     dst: dst.map(|d| self.def(f, d)),
+                    dsts: dsts.iter().map(|&d| self.def(f, d)).collect(),
                     value,
                     on_defect,
                     on_suspend,

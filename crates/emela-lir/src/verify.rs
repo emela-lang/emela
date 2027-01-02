@@ -91,6 +91,9 @@ pub enum ErrorKind {
     RecurOutsideLoop,
     /// A function or closure body that can reach its end (`yield`).
     MissingTerminator,
+    /// [`Function::results`] on a function that is called other than by a direct call, or that
+    /// may suspend.
+    SeveralResults,
     /// `fail`, or a failure edge to the body itself, in a body that cannot fail.
     FailInInfallible,
     /// A fallible call without failure edge, or an infallible one with one.
@@ -192,7 +195,8 @@ fn ix<T>(id: la_arena::Idx<T>) -> usize {
 struct Frame {
     /// The outer variables the body may use (`None` for the function).
     captures: Option<FxHashSet<VarId>>,
-    ret: Repr,
+    /// What a `return` gives.
+    results: Vec<Repr>,
     fails: bool,
 }
 
@@ -346,9 +350,27 @@ impl Checker<'_> {
             (None, None) => self.error(ErrorKind::MissingBody, "no body".into()),
             _ => {}
         }
+        if f.results.is_some()
+            && (f.exported
+                || f.constant
+                || f.suspends
+                || f.external.is_some()
+                || f.env.is_some()
+                || self
+                    .m
+                    .error_shows
+                    .iter()
+                    .any(|&(_, show)| std::ptr::eq(&self.m.functions[show], f)))
+        {
+            self.error(
+                ErrorKind::SeveralResults,
+                "several results where the caller expects one value".into(),
+            );
+        }
+        let results = self.results_of(f);
         self.frames.push(Frame {
             captures: None,
-            ret: repr_of(self.core, f.ret),
+            results,
             fails: f.fails,
         });
         self.enclosing.push(Encl::Frame);
@@ -437,6 +459,54 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Self::expect`] of several values: both the count and each representation must match.
+    fn expect_all(&mut self, found: &[Repr], expected: &[Repr], what: &str) {
+        if found.len() != expected.len() {
+            if found.len() <= 1 && expected.len() <= 1 {
+                let f = found.first().copied().unwrap_or(Repr::Void);
+                let e = expected.first().copied().unwrap_or(Repr::Void);
+                if f != e {
+                    self.expect(f, e, what);
+                    return;
+                }
+            }
+            self.error(
+                ErrorKind::ReprMismatch,
+                format!(
+                    "{what}: expected {} results, found {}",
+                    expected.len(),
+                    found.len()
+                ),
+            );
+            return;
+        }
+        for (&f, &e) in found.iter().zip(expected) {
+            self.expect(f, e, what);
+        }
+    }
+
+    /// The representations of the results of `f`; none for a value without representation, which
+    /// is not one of several results.
+    fn results_of(&mut self, f: &Function) -> Vec<Repr> {
+        let Some(results) = &f.results else {
+            let ret = repr_of(self.core, f.ret);
+            return if ret == Repr::Void { vec![] } else { vec![ret] };
+        };
+        let reprs: Vec<Repr> = results.iter().map(|&t| repr_of(self.core, t)).collect();
+        if reprs.is_empty() {
+            self.error(
+                ErrorKind::SeveralResults,
+                format!("results of {} cannot be empty", f.name),
+            );
+        } else if reprs.contains(&Repr::Void) {
+            self.error(
+                ErrorKind::SeveralResults,
+                format!("a result of {} without representation", f.name),
+            );
+        }
+        reprs
+    }
+
     /// Checks operands against expected representations (`None`: not checked).
     fn args(&mut self, args: &[Operand], expected: &[Option<Repr>], what: &str) {
         let found: Vec<Repr> = args.iter().map(|a| self.operand(a)).collect();
@@ -481,7 +551,7 @@ impl Checker<'_> {
                 }
                 let stmt = &f.stmts[s];
                 c.stmt(s, stmt);
-                if let Some(d) = stmt.dst() {
+                for d in stmt.defs() {
                     c.define(d);
                 }
             }
@@ -496,10 +566,12 @@ impl Checker<'_> {
         match s {
             Stmt::Let {
                 dst,
+                dsts,
                 value,
                 on_defect,
                 on_suspend,
             } => {
+                self.dsts(dsts, value);
                 let expect = self.value(value, *dst);
                 self.on_defect(value, *on_defect);
                 self.on_suspend(id, value, on_suspend.as_ref());
@@ -602,6 +674,29 @@ impl Checker<'_> {
                 self.enclosing.push(Encl::Cleanup);
                 self.seq(*cleanup, YieldTo::Stmt(Repr::Void));
                 self.enclosing.pop();
+            }
+        }
+    }
+
+    /// Checks the destinations of a call of a function with several results.
+    fn dsts(&mut self, dsts: &[VarId], value: &Value) {
+        let results = match value {
+            Value::Call {
+                callee: Callee::Direct(id),
+                ..
+            } => self.m.functions[*id].results.as_deref().unwrap_or(&[]),
+            _ => &[],
+        };
+        let expected: Vec<Repr> = results.iter().map(|&t| repr_of(self.core, t)).collect();
+        let found: Vec<Repr> = dsts.iter().map(|&d| self.f.vars[d].repr).collect();
+        self.expect_all(&found, &expected, "results of a call");
+        for (&d, &ty) in dsts.iter().zip(results) {
+            let var = &self.f.vars[d];
+            if var.repr == repr_of(self.core, ty) && var.ty != ty {
+                self.error(
+                    ErrorKind::WrongType,
+                    format!("{} has another type than its result", self.name(d)),
+                );
             }
         }
     }
@@ -715,11 +810,11 @@ impl Checker<'_> {
                     YieldTo::Stmt(expected) => self.expect(r, expected, "yield"),
                 }
             }
-            Term::Return(v) => {
-                let r = self.opt_operand(v);
+            Term::Return(vs) => {
+                let found: Vec<Repr> = vs.iter().map(|v| self.operand(v)).collect();
                 if self.leaves_body("return") {
-                    let expected = self.frames.last().expect("no frame").ret;
-                    self.expect(r, expected, "return");
+                    let expected = self.frames.last().expect("no frame").results.clone();
+                    self.expect_all(&found, &expected, "return");
                 }
             }
             Term::Fail(v) => {
@@ -1082,8 +1177,14 @@ impl Checker<'_> {
                     _ => Repr::Ref,
                 })
             }
-            Value::FnRef(_) => {
+            Value::FnRef(id) => {
                 self.stage_at_most(Stage::Flow, "a function reference");
+                if self.m.functions[*id].results.is_some() {
+                    self.error(
+                        ErrorKind::SeveralResults,
+                        "a function with several results cannot be taken as a value".into(),
+                    );
+                }
                 Expect::Exactly(Repr::Ref)
             }
             Value::MakeClosure { function, captures } => {
@@ -1166,9 +1267,10 @@ impl Checker<'_> {
                         "a closure's suspends disagrees with its type".into(),
                     );
                 }
+                let ret = repr_of(self.core, ft.ret);
                 self.frames.push(Frame {
                     captures: Some(c.captures.iter().copied().collect()),
-                    ret: repr_of(self.core, ft.ret),
+                    results: if ret == Repr::Void { vec![] } else { vec![ret] },
                     fails: ft.fails,
                 });
                 self.enclosing.push(Encl::Frame);
@@ -1540,7 +1642,10 @@ impl Checker<'_> {
                     );
                 }
                 self.on_fail(on_fail, target.fails, &what);
-                Expect::Exactly(repr_of(self.core, target.ret))
+                Expect::Exactly(match target.results {
+                    Some(_) => Repr::Void,
+                    None => repr_of(self.core, target.ret),
+                })
             }
             Callee::Indirect(c) => {
                 let r = self.use_var(*c);

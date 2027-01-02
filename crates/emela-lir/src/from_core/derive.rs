@@ -61,7 +61,7 @@ impl Lower<'_> {
                 // The constructor's name, unqualified like the one `show$E` writes. An error has
                 // one constructor.
                 let name = self.sh.core.enums[*id].variants[0].name.clone();
-                self.term(Term::Return(Some(string(&name))));
+                self.term(Term::Return(vec![string(&name)]));
             }
             Derive::ShowListJoin => {
                 self.f.ret = TypeId::STRING;
@@ -209,7 +209,7 @@ impl Lower<'_> {
         }
         let then = self.empty();
         self.open();
-        self.term(Term::Return(Some(bool_(false))));
+        self.term(Term::Return(vec![bool_(false)]));
         let else_ = self.close();
         self.push(Stmt::If {
             dst: None,
@@ -234,7 +234,7 @@ impl Lower<'_> {
                 }
                 pieces.push(Piece::Text(")".into()));
                 let s = self.concat(pieces);
-                self.term(Term::Return(Some(s)));
+                self.term(Term::Return(vec![s]));
             }
             Type::Enum(id, args) => {
                 let def = &self.sh.core.enums[id];
@@ -314,7 +314,7 @@ impl Lower<'_> {
             pieces.push(Piece::Text(")".into()));
         }
         let s = self.concat(pieces);
-        self.term(Term::Return(Some(s)));
+        self.term(Term::Return(vec![s]));
     }
 
     /// `[a, b]`: shows each element into a `List[String]` in reverse and finishes with the shared
@@ -323,12 +323,12 @@ impl Lower<'_> {
     fn show_list(&mut self, ty: TypeId, elem: TypeId, x: VarId) {
         if elem == TypeId::NEVER {
             // Only the empty list has this type.
-            self.term(Term::Return(Some(string("[]"))));
+            self.term(Term::Return(vec![string("[]")]));
             return;
         }
         let is_empty = self.assign("empty", TypeId::BOOL, Value::ListIsEmpty(x));
         self.open();
-        self.term(Term::Return(Some(string("[]"))));
+        self.term(Term::Return(vec![string("[]")]));
         let then = self.close();
         let else_ = self.empty();
         self.push(Stmt::If {
@@ -391,7 +391,7 @@ impl Lower<'_> {
                 on_fail: None,
             },
         );
-        self.term(Term::Return(Some(Operand::Var(s))));
+        self.term(Term::Return(vec![Operand::Var(s)]));
     }
 
     /// Reverses `rev` (a `List[String]` built in reverse by `show_list`), joins the pieces with
@@ -451,7 +451,7 @@ impl Lower<'_> {
             Piece::Op(Operand::Var(joined)),
             Piece::Text("]".into()),
         ]);
-        self.term(Term::Return(Some(s)));
+        self.term(Term::Return(vec![s]));
     }
 
     fn eq_body(&mut self, ty: TypeId, a: VarId, b: VarId) {
@@ -464,7 +464,7 @@ impl Lower<'_> {
                     let c = self.eq(t, x.map(Operand::Var), y.map(Operand::Var));
                     self.or_return_false(c);
                 }
-                self.term(Term::Return(Some(bool_(true))));
+                self.term(Term::Return(vec![bool_(true)]));
             }
             Type::Enum(id, args) => {
                 let def = &self.sh.core.enums[id];
@@ -487,7 +487,7 @@ impl Lower<'_> {
                         let c = l.eq(t, x.map(Operand::Var), y.map(Operand::Var));
                         l.or_return_false(c);
                     }
-                    l.term(Term::Return(Some(bool_(true))));
+                    l.term(Term::Return(vec![bool_(true)]));
                 };
                 match count {
                     0 => self.no_values(external, &format!("cannot compare values of {name}")),
@@ -524,7 +524,7 @@ impl Lower<'_> {
         let then = self.empty();
         self.open();
         self.open();
-        self.term(Term::Return(Some(bool_(false))));
+        self.term(Term::Return(vec![bool_(false)]));
         let stop = self.close();
         let go = self.empty();
         self.push(Stmt::If {
@@ -556,6 +556,6 @@ impl Lower<'_> {
             inits: vec![Operand::Var(a), Operand::Var(b)],
             body,
         });
-        self.term(Term::Return(Some(Operand::Var(r))));
+        self.term(Term::Return(vec![Operand::Var(r)]));
     }
 }

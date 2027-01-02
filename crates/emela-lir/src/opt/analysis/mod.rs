@@ -218,11 +218,12 @@ mod tests {
         let x = b.var("x", emela_core::TypeId::INT);
         b.stmt(Stmt::Let {
             dst: Some(x),
+            dsts: Vec::new(),
             value: Value::Const(Const::Int(1)),
             on_defect: None,
             on_suspend: None,
         });
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
         let f = b.finish();
 
         let mut well_formed = Module::new(core);

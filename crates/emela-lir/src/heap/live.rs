@@ -38,17 +38,6 @@ fn operands(os: &[Operand], out: &mut Set) {
     }
 }
 
-fn term_uses(t: &Term, out: &mut Set) {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            operands(v.as_slice(), out)
-        }
-        Term::Fail(v) | Term::Defect(v, _) => operands(std::slice::from_ref(v), out),
-        Term::Recur(args) => operands(args, out),
-        Term::Unwind | Term::Unreachable => {}
-    }
-}
-
 impl Live {
     /// The live variables at the start of the sequence. `yield_live`: live after the statement a
     /// `yield` goes to; `head`: live outer variables at the innermost loop head.
@@ -60,7 +49,7 @@ impl Live {
             Term::Recur(_) => head.cloned().unwrap_or_default(),
             _ => Set::default(),
         };
-        term_uses(&seq.term, &mut live);
+        operands(seq.term.operands(), &mut live);
         for &s in seq.stmts.iter().rev() {
             live = self.stmt(f, s, live, yield_live, head);
         }
@@ -76,7 +65,7 @@ impl Live {
         head: Option<&Set>,
     ) -> Set {
         let stmt = &f.stmts[s];
-        if let Some(d) = stmt.dst() {
+        for d in stmt.defs() {
             after.remove(&d);
         }
         match stmt {

@@ -196,6 +196,7 @@ fn stale_frame_slots_on_the_examples() {
 fn suspend(saved: Vec<VarId>) -> Stmt {
     Stmt::Let {
         dst: None,
+        dsts: Vec::new(),
         value: Value::Fiber {
             op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
             args: Vec::new(),
@@ -225,7 +226,7 @@ fn the_scan_finds_the_only_shape_that_makes_a_slot_stale() {
     let v = b.assign("v", TypeId::INT, Value::Const(Const::Int(1)));
     let stmt = suspend(vec![v]);
     b.stmt(stmt);
-    b.term(Term::Return(Some(Const::Int(0).into())));
+    b.term(Term::Return(vec![Const::Int(0).into()]));
     let function = b.finish();
     let m = module(core, function, Stage::RefCounted);
 
@@ -256,7 +257,7 @@ fn the_scan_separates_a_stale_reference_from_a_scalar() {
     );
     let stmt = suspend(vec![s]);
     b.stmt(stmt);
-    b.term(Term::Return(Some(Const::Int(0).into())));
+    b.term(Term::Return(vec![Const::Int(0).into()]));
     // The state machines, so the hand-built edge is the only reference fact that matters; the
     // balance of the Heap IR is not what this test is about.
     let function = b.finish();
@@ -284,7 +285,7 @@ fn the_scan_keeps_a_stale_reference_with_a_finalizer() {
     let a = b.param("a", TypeId::ANY);
     let stmt = suspend(vec![a]);
     b.stmt(stmt);
-    b.term(Term::Return(Some(Const::Int(0).into())));
+    b.term(Term::Return(vec![Const::Int(0).into()]));
     let function = b.finish();
     let m = module(core, function, Stage::StateMachines);
 
@@ -321,7 +322,7 @@ fn the_scan_keeps_a_stale_base_of_a_kept_view() {
             args: vec![s.into()],
         },
     );
-    b.term(Term::Return(Some(n.into())));
+    b.term(Term::Return(vec![n.into()]));
     let function = b.finish();
     let m = module(core, function, Stage::StateMachines);
 
@@ -350,6 +351,7 @@ fn dce_makes_a_saved_scalar_stale() {
     let w = b.var("w", TypeId::INT);
     b.stmt(Stmt::Let {
         dst: Some(w),
+        dsts: Vec::new(),
         value: Value::Prim {
             op: emela_lir::PrimOp::Add,
             ty: emela_lir::PrimTy::I32,
@@ -358,7 +360,7 @@ fn dce_makes_a_saved_scalar_stale() {
         on_defect: None,
         on_suspend: None,
     });
-    b.term(Term::Return(Some(Const::Int(0).into())));
+    b.term(Term::Return(vec![Const::Int(0).into()]));
     let function = b.finish();
     let mut m = module(core, function, Stage::RefCounted);
 

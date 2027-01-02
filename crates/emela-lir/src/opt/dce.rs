@@ -166,6 +166,7 @@ fn removable(
         value,
         on_defect,
         on_suspend,
+        ..
     } = &f.stmts[s]
     else {
         return false;
@@ -259,19 +260,8 @@ fn operand(o: &Operand, uses: &mut FxHashMap<VarId, u32>) {
 }
 
 fn term(t: &Term, uses: &mut FxHashMap<VarId, u32>) {
-    match t {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            if let Some(o) = v {
-                operand(o, uses);
-            }
-        }
-        Term::Fail(v) | Term::Defect(v, _) => operand(v, uses),
-        Term::Recur(args) => {
-            for o in args {
-                operand(o, uses);
-            }
-        }
-        Term::Unwind | Term::Unreachable => {}
+    for o in t.operands() {
+        operand(o, uses);
     }
 }
 
@@ -289,7 +279,7 @@ mod tests {
         let mut b = FnBuilder::new(&core, "f");
         b.set_ret(TypeId::INT);
         let x = b.assign("x", TypeId::INT, Value::Const(Const::Int(1)));
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
         let f = b.finish();
         let mut m = Module::new(core);
         let id = m.add(f);
@@ -315,7 +305,7 @@ mod tests {
         let core = CoreModule::new();
         let mut b = FnBuilder::new(&core, "g");
         let p = b.var("p", TypeId::INT);
-        b.term(Term::Return(Some(p.into())));
+        b.term(Term::Return(vec![p.into()]));
         let f = b.finish();
         let mut m = Module::new(core);
         m.add(f);
@@ -373,11 +363,12 @@ mod tests {
         let s = b.var("s", TypeId::STRING);
         let stmt = b.stmt(Stmt::Let {
             dst: Some(s),
+            dsts: Vec::new(),
             value: Value::Const(Const::String("dead".into())),
             on_defect: None,
             on_suspend: None,
         });
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
         let f = b.finish();
         let mut m = Module::new(core);
         let id = m.add(f);

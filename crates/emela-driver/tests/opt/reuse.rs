@@ -211,6 +211,13 @@ fn no_reuse_options() -> Options {
     }
 }
 
+/// The options for the programs that count the records they return and rebuild: a function that
+/// returns the parts of a record does not make it.
+fn returning_cells(mut options: Options) -> Options {
+    options.rules.multi_return_words = 0;
+    options
+}
+
 fn have_cc() -> bool {
     let (cc, flags) = cc_command();
     let ok = Command::new(&cc)
@@ -368,8 +375,8 @@ fn reuse_keeps_native_behaviour_and_allocates_less() {
         return;
     }
     let path = source("native-c");
-    let (off, off_c) = run_native(&path, no_reuse_options(), "native-off");
-    let (on, on_c) = run_native(&path, reuse_options(), "native-on");
+    let (off, off_c) = run_native(&path, returning_cells(no_reuse_options()), "native-off");
+    let (on, on_c) = run_native(&path, returning_cells(reuse_options()), "native-on");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
     assert_eq!(off.0, 0, "the build without reuse fails: {off:?}");
@@ -431,8 +438,8 @@ fn reuse_releases_a_reference_field() {
         return;
     }
     let path = source_of(REFERENCE_PROGRAM, "native-ref");
-    let (off, off_c) = run_native(&path, no_reuse_options(), "native-ref-off");
-    let (on, on_c) = run_native(&path, reuse_options(), "native-ref-on");
+    let (off, off_c) = run_native(&path, returning_cells(no_reuse_options()), "native-ref-off");
+    let (on, on_c) = run_native(&path, returning_cells(reuse_options()), "native-ref-on");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
     assert_eq!(off.0, 0, "the build without reuse fails: {off:?}");

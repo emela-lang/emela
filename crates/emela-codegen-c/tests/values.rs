@@ -1036,8 +1036,9 @@ fn main() {
     );
 
     // Confirm the boxed build (`values = false`) allocates heap tuples and ParseOut records and
-    // prints identical output.
-    let boxed = to_c("mixed-ref-zero-alloc-boxed", &src, true, false);
+    // prints identical output. The LIR passes are off: the functions would return the parts of
+    // their values without a cell in either form.
+    let boxed = to_c("mixed-ref-zero-alloc-boxed", &src, false, false);
     let boxed_stats = build_and_run(
         &out_dir("mixed-ref-zero-alloc-boxed"),
         &boxed,

@@ -369,7 +369,7 @@ fn exported_functions_and_functions_taken_as_values_are_forced_owned() {
         let _n = b.assign("n", TypeId::INT, Value::TupleGet { base: x, index: 0 });
         let xs = b.assign("xs", ints, Value::TupleGet { base: x, index: 1 });
         let _empty = b.assign("empty", TypeId::BOOL, Value::ListIsEmpty(xs));
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
         m.add(b.finish())
     };
     let plain = read_only(&mut m, "plain", false);
@@ -381,7 +381,7 @@ fn exported_functions_and_functions_taken_as_values_are_forced_owned() {
     b.set_ret(TypeId::INT);
     let p = b.param("p", pair);
     let _g = b.assign("g", fn_ty, Value::FnRef(taken));
-    b.term(Term::Return(Some(Const::Int(0).into())));
+    b.term(Term::Return(vec![Const::Int(0).into()]));
     let _ = p;
     m.add(b.finish());
 
@@ -1252,6 +1252,7 @@ fn a_parameter_with_a_view_that_starts_a_loop_is_owned() {
                 let set = b.var("set", array);
                 b.stmt(Stmt::Let {
                     dst: Some(set),
+                    dsts: Vec::new(),
                     value: Value::Builtin {
                         op: Builtin::ArraySet,
                         args: vec![a.into(), i.into(), i.into()],
@@ -1266,7 +1267,7 @@ fn a_parameter_with_a_view_that_starts_a_loop_is_owned() {
             b.if_(None, more, write, |b| b.term(Term::Yield(None)));
             b.term(Term::Yield(Some(a.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
         let mut f = b.finish();
         f.defects = true;
         m.add(f)
@@ -1453,7 +1454,7 @@ fn outer_loop_local_list_passed_only_to_inner_loop_is_not_borrowed() {
             );
             b.term(Term::Yield(Some(loop_res.into())));
         });
-        b.term(Term::Return(Some(out.into())));
+        b.term(Term::Return(vec![out.into()]));
         let fid = m.add(b.finish());
         (fid, inner_cur)
     };

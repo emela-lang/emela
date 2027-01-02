@@ -525,11 +525,22 @@ impl<'m> Builder<'m> {
                 None => params.push(val(f.vars[p].repr)),
             }
         }
-        let results = match self.leaves(f.ret) {
-            Some(leaves) => leaves.iter().map(|&r| val(r)).collect(),
-            None => repr_val(self.repr(f.ret)).into_iter().collect(),
-        };
+        let results = self.ret_leaves(f).into_iter().map(val).collect();
         (params, results)
+    }
+
+    /// The representation of each wasm result of `f`: the leaves of its value, or of each of its
+    /// results ([`Function::results`]).
+    fn ret_leaves(&self, f: &Function) -> Vec<Repr> {
+        let whole = std::slice::from_ref(&f.ret);
+        let mut out = Vec::new();
+        for &ty in f.results.as_deref().unwrap_or(whole) {
+            match self.leaves(ty) {
+                Some(leaves) => out.extend_from_slice(leaves),
+                None => out.extend(Some(self.repr(ty)).filter(|&r| r != Repr::Void)),
+            }
+        }
+        out
     }
 
     fn fn_ty(&mut self, f: &Function) -> u32 {
@@ -2075,17 +2086,11 @@ impl<'a> FnCtx<'a> {
         } else {
             None
         };
-        let ret = b.repr(f.ret);
-        let ret_leaves = match b.leaves(f.ret) {
-            Some(leaves) => leaves.to_vec(),
-            None if ret == Repr::Void => Vec::new(),
-            None => vec![ret],
-        };
         let (cell_origins, slot_views) =
             lower::analyze_reuse(f, b.core(), |v| spans[ix(v)].is_some());
         FnCtx {
             f,
-            ret_leaves,
+            ret_leaves: b.ret_leaves(f),
             local,
             spans,
             scratch_base,

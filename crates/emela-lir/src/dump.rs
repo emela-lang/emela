@@ -89,12 +89,21 @@ impl Printer<'_> {
             self.out.push_str("external ");
         }
         let params: Vec<String> = f.params.iter().map(|&v| self.binder(v)).collect();
+        let results = match &f.results {
+            Some(tys) => {
+                let reprs: Vec<String> = tys
+                    .iter()
+                    .map(|&t| repr_of(&self.m.core, t).to_string())
+                    .collect();
+                format!("[{}]", reprs.join(", "))
+            }
+            None => repr_of(&self.m.core, f.ret).to_string(),
+        };
         write!(
             self.out,
-            "fn {}({}) -> {} ({})",
+            "fn {}({}) -> {results} ({})",
             f.name,
             params.join(", "),
-            repr_of(&self.m.core, f.ret),
             core_ty(&self.m.core, f.ret)
         )
         .unwrap();
@@ -213,7 +222,8 @@ impl Printer<'_> {
         };
         let text = match t {
             Term::Yield(v) => with_value("yield", v),
-            Term::Return(v) => with_value("return", v),
+            Term::Return(vs) if vs.is_empty() => "return".to_owned(),
+            Term::Return(vs) => format!("return {}", self.operands(vs)),
             Term::Fail(v) => format!("fail {}", self.operand(v)),
             Term::Break { label, value } => match value {
                 Some(v) => format!("break {}({})", self.label(*label), self.operand(v)),
@@ -230,8 +240,9 @@ impl Printer<'_> {
 
     fn stmt(&mut self, id: StmtId) {
         let s = &self.f.stmts[id];
-        if let Some(dst) = s.dst() {
-            write!(self.out, "{} = ", self.binder(dst)).unwrap();
+        let defs: Vec<String> = s.defs().map(|d| self.binder(d)).collect();
+        if !defs.is_empty() {
+            write!(self.out, "{} = ", defs.join(", ")).unwrap();
         }
         match s {
             Stmt::Let {

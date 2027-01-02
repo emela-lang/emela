@@ -6,7 +6,7 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::ir::{Function, Operand, SeqId, Stmt, StmtId, Term, Value, VarId};
+use crate::ir::{Function, Operand, SeqId, Stmt, StmtId, Value, VarId};
 
 /// Fills in `Closure::captures` of every closure of the function.
 pub(super) fn fill(f: &mut Function) {
@@ -128,12 +128,5 @@ fn seq(f: &Function, id: SeqId, uses: &mut Uses, found: &mut Vec<(StmtId, Vec<Va
             }
         }
     }
-    match &s.term {
-        Term::Yield(v) | Term::Return(v) | Term::Break { value: v, .. } => {
-            v.iter().for_each(|o| uses.operand(o));
-        }
-        Term::Fail(o) | Term::Defect(o, _) => uses.operand(o),
-        Term::Recur(args) => args.iter().for_each(|o| uses.operand(o)),
-        Term::Unwind | Term::Unreachable => {}
-    }
+    s.term.operands().iter().for_each(|o| uses.operand(o));
 }

@@ -170,7 +170,9 @@ impl Defer<'_> {
                     out.push(s);
                 }
             }
-            Stmt::Let { dst, value, .. } => {
+            Stmt::Let {
+                dst, dsts, value, ..
+            } => {
                 let mut consumed = Vec::new();
                 value_uses(self.m, &self.f, value, &mut |v, mode| {
                     if mode == Mode::Consume {
@@ -198,6 +200,11 @@ impl Defer<'_> {
                     && !is_view(&self.f, value)
                 {
                     st.tokens.insert(d, 1);
+                }
+                for &d in dsts {
+                    if counted(&self.f, d) {
+                        st.tokens.insert(d, 1);
+                    }
                 }
             }
             Stmt::If {

@@ -59,6 +59,7 @@ fn sra(records: bool) -> Options {
             sra_records: records,
             devirt: false,
             sra_closures: false,
+            multi_return_words: 0,
             field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,

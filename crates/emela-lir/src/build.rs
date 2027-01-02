@@ -30,7 +30,7 @@
 //!     },
 //!     |b| b.term(Term::Yield(Some(n.into()))),
 //! );
-//! b.term(Term::Return(Some(r.into())));
+//! b.term(Term::Return(vec![r.into()]));
 //! let f = b.finish();
 //! ```
 //!
@@ -145,6 +145,7 @@ impl<'a> FnBuilder<'a> {
     pub fn let_(&mut self, dst: Option<VarId>, value: Value) {
         self.stmt(Stmt::Let {
             dst,
+            dsts: Vec::new(),
             value,
             on_defect: None,
             on_suspend: None,

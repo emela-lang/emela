@@ -76,7 +76,7 @@ impl Fixture {
         b.set_ret(TypeId::INT);
         let p = b.param("p", self.list);
         let h = last(&mut b, p);
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
         self.m.add(b.finish())
     }
 
@@ -84,7 +84,7 @@ impl Fixture {
     fn failing(&mut self) -> FnId {
         let mut b = FnBuilder::new(&self.m.core, "h");
         b.set_ret(TypeId::INT).set_fails();
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
         self.m.add(b.finish())
     }
 
@@ -185,7 +185,7 @@ fn yield_head(b: &mut FnBuilder<'_>, v: VarId) {
 /// `return list_head(v)`, the last use of `v`.
 fn return_last(b: &mut FnBuilder<'_>, v: VarId) {
     let h = last(b, v);
-    b.term(Term::Return(Some(h.into())));
+    b.term(Term::Return(vec![h.into()]));
 }
 
 /// `r = if c { yield list_head(v) } else { … }`: a read behind a check.
@@ -273,7 +273,7 @@ fn a_checked_last_use_does_not_keep_the_pair() {
                 raise(b);
             },
         );
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     fx.assert_removed(id);
 }
@@ -285,7 +285,7 @@ fn an_arm_that_returns_does_not_keep_the_pair() {
         let v = x.captured(b);
         checked(b, x.c, v, |b| {
             b.stmt(Stmt::Drop(v));
-            b.term(Term::Return(Some(x.n.into())));
+            b.term(Term::Return(vec![x.n.into()]));
         });
         return_last(b, v);
     });
@@ -339,7 +339,7 @@ fn an_arm_that_breaks_out_of_a_block_around_the_dup_does_not_keep_the_pair() {
             let h = last(b, v);
             b.term(Term::Yield(Some(h.into())));
         });
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     fx.assert_removed(id);
 }
@@ -360,7 +360,7 @@ fn an_arm_that_recurs_to_a_loop_around_the_dup_does_not_keep_the_pair() {
             let h = last(b, v);
             b.term(Term::Yield(Some(h.into())));
         });
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     fx.assert_removed(id);
 }
@@ -374,7 +374,7 @@ fn a_case_that_leaves_does_not_keep_the_pair() {
         let zero = b.seq(|b| yield_head(b, v));
         let one = b.seq(|b| {
             b.stmt(Stmt::Drop(v));
-            b.term(Term::Return(Some(x.n.into())));
+            b.term(Term::Return(vec![x.n.into()]));
         });
         let other = b.seq(|b| {
             b.stmt(Stmt::Drop(v));
@@ -437,7 +437,7 @@ fn a_break_to_a_block_that_gives_the_reference_back_does_not_keep_the_pair() {
             let h = last(b, v);
             b.term(Term::Yield(Some(h.into())));
         });
-        b.term(Term::Return(Some(r.into())));
+        b.term(Term::Return(vec![r.into()]));
     });
     fx.assert_removed(id);
 }
@@ -501,7 +501,7 @@ fn view_of_a_view(fx: &mut Fixture, early: bool) -> FnId {
         if !early {
             b.stmt(Stmt::Drop(root));
         }
-        b.term(Term::Return(Some(h.into())));
+        b.term(Term::Return(vec![h.into()]));
     })
 }
 
@@ -538,7 +538,7 @@ fn a_value_consumed_after_the_check_is_left_alone() {
             raise(b);
         });
         let a = give_away(b, g, v);
-        b.term(Term::Return(Some(a.into())));
+        b.term(Term::Return(vec![a.into()]));
     });
     fx.assert_left_alone(id);
 }
@@ -552,7 +552,7 @@ fn an_arm_that_consumes_the_value_and_leaves_is_left_alone() {
         let v = x.captured(b);
         checked(b, x.c, v, |b| {
             let a = give_away(b, g, v);
-            b.term(Term::Return(Some(a.into())));
+            b.term(Term::Return(vec![a.into()]));
         });
         return_last(b, v);
     });

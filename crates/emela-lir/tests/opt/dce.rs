@@ -25,6 +25,7 @@ fn only_dce(dce: bool) -> Options {
             sra_records: false,
             devirt: false,
             sra_closures: false,
+            multi_return_words: 0,
             field_reads: false,
             rc_cleanup: false,
             rc_borrow: false,
@@ -125,7 +126,7 @@ fn an_unused_scalar_literal_is_removed() {
         b.set_ret(TypeId::INT);
         let x = b.var("x", TypeId::INT);
         b.let_(Some(x), Value::Const(Const::Int(42)));
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 1);
@@ -162,7 +163,7 @@ fn unused_pure_arithmetic_is_removed_to_a_fixed_point() {
             },
         );
         let _ = d;
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 3);
@@ -177,7 +178,7 @@ fn a_used_let_is_kept() {
     let id = fx.build("used", |b| {
         b.set_ret(TypeId::INT);
         let x = b.assign("x", TypeId::INT, Value::Const(Const::Int(42)));
-        b.term(Term::Return(Some(x.into())));
+        b.term(Term::Return(vec![x.into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);
@@ -190,7 +191,7 @@ fn an_unused_call_is_kept() {
     let mut fx = Fixture::new();
     let callee = fx.build("callee", |b| {
         b.set_ret(TypeId::INT);
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let id = fx.build("caller", |b| {
         b.set_ret(TypeId::INT);
@@ -203,7 +204,7 @@ fn an_unused_call_is_kept() {
                 on_fail: None,
             },
         );
-        b.term(Term::Return(Some(Const::Int(7).into())));
+        b.term(Term::Return(vec![Const::Int(7).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);
@@ -226,7 +227,7 @@ fn an_unused_division_is_kept() {
                 args: vec![Const::Int(10).into(), Const::Int(2).into()],
             },
         );
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);
@@ -245,7 +246,7 @@ fn a_dup_or_drop_is_never_removed() {
         b.stmt(Stmt::Dup(p));
         b.stmt(Stmt::Drop(p));
         b.stmt(Stmt::Drop(p));
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);
@@ -260,16 +261,17 @@ fn a_let_live_only_on_a_defect_landing_is_kept() {
     let mut fx = Fixture::new();
     let callee = fx.build("may_defect", |b| {
         b.set_ret(TypeId::INT);
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     fx.m.functions[callee].defects = true;
     let id = fx.build("landing", |b| {
         b.set_ret(TypeId::INT);
         let x = b.assign("x", TypeId::INT, Value::Const(Const::Int(5)));
-        let landing = b.seq(|b| b.term(Term::Return(Some(x.into()))));
+        let landing = b.seq(|b| b.term(Term::Return(vec![x.into()])));
         let n = b.var("n", TypeId::INT);
         b.stmt(Stmt::Let {
             dst: Some(n),
+            dsts: Vec::new(),
             value: Value::Call {
                 callee: Callee::Direct(callee),
                 args: Vec::new(),
@@ -279,7 +281,7 @@ fn a_let_live_only_on_a_defect_landing_is_kept() {
             on_defect: Some(landing),
             on_suspend: None,
         });
-        b.term(Term::Return(Some(Const::Int(7).into())));
+        b.term(Term::Return(vec![Const::Int(7).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);
@@ -294,7 +296,7 @@ fn the_flag_off_leaves_the_module_identical() {
         b.set_ret(TypeId::INT);
         let x = b.var("x", TypeId::INT);
         b.let_(Some(x), Value::Const(Const::Int(42)));
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     fx.m.stage = Stage::RefCounted;
     let before = emela_lir::dump(&fx.m);
@@ -321,7 +323,7 @@ fn the_pass_is_idempotent() {
             },
         );
         let _ = c;
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     assert_eq!(fx.run(true).dce, 2);
     let after_first = emela_lir::dump(&fx.m);
@@ -343,7 +345,7 @@ fn an_unremovable_effect_is_kept() {
                 args: vec![Const::String("kept".into()).into()],
             },
         );
-        b.term(Term::Return(Some(Const::Int(0).into())));
+        b.term(Term::Return(vec![Const::Int(0).into()]));
     });
     let stats = fx.run(true);
     assert_eq!(stats.dce, 0);

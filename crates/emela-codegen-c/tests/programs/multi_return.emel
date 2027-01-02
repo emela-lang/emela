@@ -1,0 +1,482 @@
+# Functions that return an optional value, a tuple or a record whose caller takes it apart, and the
+# callers that need the whole value.
+import Std.Clock.{Clock, SystemClock}
+import Std.Map.{Map}
+
+# --- an optional value from a search, of a scalar, a String, a list and a pair ---
+
+enum Tree[V] {
+  Leaf
+  Node(left: Tree[V], key: Int, value: V, right: Tree[V])
+}
+
+fn put[V](t: Tree[V], k: Int, v: V) -> Tree[V] {
+  t match {
+    Leaf -> Node(left: Leaf, key: k, value: v, right: Leaf)
+    Node(left:, key:, value:, right:) -> if k < key {
+      Node(left: put(left, k, v), key:, value:, right:)
+    } else if key < k {
+      Node(left:, key:, value:, right: put(right, k, v))
+    } else {
+      Node(left:, key:, value: v, right:)
+    }
+  }
+}
+
+fn find[V](t: Tree[V], k: Int) -> Option[V] {
+  t match {
+    Leaf -> None
+    Node(left:, key:, value:, right:) -> if k < key {
+      find(left, k)
+    } else if key < k {
+      find(right, k)
+    } else {
+      Some(value)
+    }
+  }
+}
+
+fn ints(t: Tree[Int], i: Int, acc: Int) -> Int {
+  if i <= 0 {
+    acc
+  } else {
+    n = find(t, i) match {
+      Some(v) -> v
+      None    -> -1
+    }
+    ints(t, i - 1, acc + n)
+  }
+}
+
+fn strings(t: Tree[String], i: Int, acc: String) -> String {
+  if i <= 0 {
+    acc
+  } else {
+    s = find(t, i) match {
+      Some(v) -> v
+      None    -> "."
+    }
+    strings(t, i - 1, "#{acc}#{s}")
+  }
+}
+
+fn lists(t: Tree[List[Int]], i: Int, acc: Int) -> Int {
+  if i <= 0 {
+    acc
+  } else {
+    n = find(t, i) match {
+      Some([])      -> 100
+      Some([x, ..]) -> x
+      None          -> 10000
+    }
+    lists(t, i - 1, acc + n)
+  }
+}
+
+# The value of an absent pair must not be read, however often the result is matched.
+fn pairs(t: Tree[(String, List[Int])], i: Int, acc: String) -> String {
+  if i <= 0 {
+    acc
+  } else {
+    found = find(t, i)
+    name = found match {
+      Some((name, _)) -> name
+      None            -> "-"
+    }
+    more = "#{acc}#{name}"
+    size = found match {
+      Some((name, xs)) -> name.byte_size() + List.length(xs)
+      None             -> 0
+    }
+    pairs(t, i - 1, "#{more}#{size}")
+  }
+}
+
+# --- an absent tuple of a type that is stored nowhere, so that WASM may hold it by value ---
+
+enum Found {
+  Missing
+  Hit(place: (Int, String, Int))
+}
+
+fn seek(xs: List[Int], n: Int) -> Found {
+  xs match {
+    []                   -> Missing
+    [x, ..] where n <= x -> Hit(place: (n, "at #{x}", x))
+    [_, ..rest]          -> seek(rest, n)
+  }
+}
+
+fn sought(xs: List[Int], n: Int) -> String {
+  seek(xs, n) match {
+    Hit(place: (n, s, x)) -> "#{n} #{s}/#{x}"
+    Missing               -> "missing"
+  }
+}
+
+# --- an optional value of three parts ---
+
+enum Split {
+  Whole
+  Cut(left: String, at: Int, right: String)
+}
+
+fn split(xs: List[Int], n: Int) -> Split {
+  xs match {
+    []                   -> Whole
+    [x, ..] where n == x -> Cut(left: "l#{x}", at: x, right: "r")
+    [_, ..rest]          -> split(rest, n)
+  }
+}
+
+fn parted(xs: List[Int], n: Int) -> String {
+  split(xs, n) match {
+    Cut(left:, at:, right:) -> "#{left}|#{at}|#{right}"
+    Whole                   -> "whole"
+  }
+}
+
+# --- a part that is held by value ---
+
+type Point(x: Int, y: Int)
+
+fn mark(n: Int) -> (Point, String) {
+  if n < 0 {
+    mark(n + 10)
+  } else {
+    (Point(x: n, y: n + 1), "m#{n}")
+  }
+}
+
+fn marked(n: Int) -> String {
+  (p, s) = mark(n)
+  "#{s}:#{p.x}:#{p.y}"
+}
+
+# The pair holds a reference: it may be released, kept, or read more than once.
+fn nest(n: Int, s: String) -> ((String, Int), String) {
+  if n < 0 {
+    nest(n + 10, "#{s}.")
+  } else {
+    (("n#{n}", n), s)
+  }
+}
+
+fn label(p: (String, Int)) -> String {
+  (s, n) = p
+  "#{s}/#{n}"
+}
+
+fn nested(n: Int) -> String {
+  (pair, s) = nest(n, "x")
+  (_, t) = nest(n, "y")
+  (p, _) = nest(n, "z")
+  "#{label(pair)}#{s}#{t}#{label(p)}#{label(pair)}"
+}
+
+# --- a value and a state, with a failure and a defect ---
+
+error Bad(at: Int, left: String)
+
+fn digit(xs: List[Int]) -> (Int, List[Int]) fails Bad {
+  xs match {
+    [x, ..rest] where x == 0 -> fail Bad(at: List.length(rest), left: "zero #{x}")
+    [x, ..rest]              -> (100 / (x - 13), rest)
+    []                       -> fail Bad(at: 0, left: "end")
+  }
+}
+
+fn both(xs: List[Int]) -> (Int, List[Int]) fails Bad {
+  (a, rest) = digit(xs)
+  (b, rest) = digit(rest)
+  (a * 1000 + b, rest)
+}
+
+fn try_both(xs: List[Int]) -> String {
+  r = both(xs) escape {
+    Bad(at:, left:) -> return_bad(at, left)
+  }
+  (n, rest) = r
+  "#{n}/#{List.length(rest)}"
+}
+
+fn return_bad(at: Int, left: String) -> (Int, List[Int]) {
+  (0 - at - left.byte_size(), [])
+}
+
+fn first_only(xs: List[Int]) -> Int fails Bad {
+  (a, _) = digit(xs)
+  digit(xs)
+  a
+}
+
+# --- a value that joins a call and an arm of its failure ---
+
+fn both_or_all(xs: List[Int]) -> (Int, List[Int]) {
+  both(xs) escape {
+    Bad(at:, ..) -> (at, xs)
+  }
+}
+
+fn joined(xs: List[Int]) -> Int {
+  (n, rest) = both_or_all(xs)
+  n * 10 + List.length(rest)
+}
+
+# --- a value returned out of the scope of a handler that is released ---
+
+effect Pen {
+  fn write(s: String) -> String
+}
+
+handler Quill(ink: String): Pen {
+  init {
+    dbg("dip")
+    Self(ink: "blue")
+  }
+
+  fn write(s) {
+    "#{self.ink} #{s}"
+  }
+
+  release {
+    dbg("wipe #{self.ink}")
+    ()
+  }
+}
+
+fn signed(n: Int) -> (Int, String) {
+  if n < 0 {
+    signed(n + 10)
+  } else {
+    with Quill() {
+      pen <- Pen
+      (n, pen.write("s"))
+    }
+  }
+}
+
+fn signature(n: Int) -> String {
+  (a, b) = signed(n)
+  "#{a}#{b}"
+}
+
+# --- functions that call each other ---
+
+fn even(n: Int, s: String) -> Option[String] {
+  if n == 0 {
+    Some(s)
+  } else {
+    odd(n - 1, "#{s}e")
+  }
+}
+
+fn odd(n: Int, s: String) -> Option[String] {
+  if n == 0 {
+    None
+  } else {
+    even(n - 1, "#{s}o")
+  }
+}
+
+fn parity(n: Int) -> String {
+  even(n, "") match {
+    Some(s) -> s
+    None    -> "odd"
+  }
+}
+
+# --- a constructor where a loop ends ---
+
+fn split_at(xs: List[Int], n: Int, front: List[Int]) -> (List[Int], List[Int]) {
+  xs match {
+    [x, ..rest] where 0 < n -> split_at(rest, n - 1, [x, ..front])
+    _                       -> (front, xs)
+  }
+}
+
+fn sides(xs: List[Int], n: Int) -> Int {
+  (a, b) = split_at(xs, n, [])
+  List.length(a) * 10 + List.length(b)
+}
+
+# --- a record, and one of three and five parts ---
+
+type Token(kind: Int, text: String)
+type Span(from: Int, to: Int, text: String)
+type Wide(a: String, b: String, c: Int, d: Int, e: Int)
+
+fn token(n: Int) -> Token {
+  if n % 2 == 0 {
+    Token(kind: n, text: "even")
+  } else {
+    Token(kind: 0 - n, text: "odd #{n}")
+  }
+}
+
+fn span(n: Int) -> Span {
+  if n < 0 {
+    span(n + 10)
+  } else {
+    Span(from: n, to: n + 3, text: "span #{n}")
+  }
+}
+
+fn wide(n: Int) -> Wide {
+  if n < 0 {
+    wide(0 - n)
+  } else {
+    Wide(a: "a#{n}", b: "b", c: n, d: n + 1, e: n + 2)
+  }
+}
+
+fn records(n: Int, acc: String) -> String {
+  if n <= 0 {
+    acc
+  } else {
+    t = token(n)
+    s = span(n - 2)
+    w = wide(n)
+    records(n - 1, "#{acc}[#{t.kind} #{t.text} #{s.from}-#{s.to} #{s.text} #{w.a}#{w.c + w.e}]")
+  }
+}
+
+# --- the value itself is needed: in a list, in a closure, as an argument ---
+
+fn describe(o: Option[String]) -> String {
+  o match {
+    Some(s) -> "<#{s}>"
+    None    -> "<>"
+  }
+}
+
+fn kept(n: Int) -> String {
+  all = [even(n, "x"), even(n + 1, "y")]
+  one = even(n, "z")
+  f = || describe(one)
+  t = token(n)
+  g = |m: Int| "#{t.text}#{m}"
+  "#{List.map(all, describe) |> String.concat}#{f()}#{g(1)}#{describe(even(n, "w"))}#{describe(one)}"
+}
+
+# --- a record stepped in a loop ---
+
+type State(seen: List[Int], label: String, count: Int)
+
+fn step(s: State, i: Int) -> State {
+  if i % 3 == 0 {
+    State(seen: [], label: s.label, count: s.count + 1)
+  } else {
+    State(seen: [i, ..s.seen], label: s.label, count: s.count + 2)
+  }
+}
+
+fn steps(s: State, i: Int) -> Int {
+  if i <= 0 {
+    s.count + List.length(s.seen) + s.label.byte_size()
+  } else {
+    steps(step(s, i), i - 1)
+  }
+}
+
+# --- results held while the caller waits ---
+
+fn waits(t: Tree[(String, List[Int])], i: Int, acc: String) -> String {
+  clock <- Clock
+  if i <= 0 {
+    acc
+  } else {
+    (n, rest) = split_at([i, 2, 3], 1, [])
+    s = find(t, i) match {
+      Some((name, xs)) -> {
+        clock.sleep(1)
+        "#{name}#{List.length(xs)}"
+      }
+      None -> {
+        clock.sleep(1)
+        "."
+      }
+    }
+    waits(t, i - 1, "#{acc}#{s}#{List.length(n) + List.length(rest)}")
+  }
+}
+
+# --- an optional value without a part ---
+
+fn unit(n: Int) -> Option[()] {
+  if n < 0 {
+    unit(n + 10)
+  } else if n < 5 {
+    Some(())
+  } else {
+    None
+  }
+}
+
+fn units(n: Int) -> Int {
+  unit(n) match {
+    Some(_) -> 1
+    None    -> 0
+  }
+}
+
+fn floats(n: Int, x: Float) -> Option[Float] {
+  if n == 0 {
+    None
+  } else if n < 3 {
+    Some(x)
+  } else {
+    floats(n - 1, x + 0.5)
+  }
+}
+
+fn or_zero(n: Int) -> Float {
+  floats(n, 1.0) match {
+    Some(x) -> x
+    None    -> 0.0
+  }
+}
+
+fn main() {
+  t = put(put(put(Leaf, 4, 40), 2, 20), 6, 60)
+  dbg(ints(t, 7, 0))
+  s = put(put(put(Leaf, 4, "four"), 2, "t#{2}"), 6, "")
+  dbg(strings(s, 7, ""))
+  l = put(put(put(Leaf, 4, [4, 5]), 2, []), 6, [6])
+  dbg(lists(l, 7, 0))
+  p = put(put(put(Leaf, 4, ("p#{4}", [1, 2])), 2, ("q", [])), 6, ("r#{6}", [3]))
+  dbg(pairs(p, 7, ""))
+  dbg(try_both([1, 2, 3]))
+  dbg(try_both([1, 0, 3]))
+  dbg(try_both([1]))
+  dbg(try_both([]))
+  dbg(first_only([3, 4]) escape { Bad(at:, ..) -> at })
+  dbg(first_only([0, 4]) escape { Bad(at:, ..) -> at })
+  dbg(sought([1, 3, 5], 2))
+  dbg(sought([1, 3, 5], 9))
+  dbg(parted([1, 3, 5], 3))
+  dbg(parted([1, 3, 5], 2))
+  dbg(marked(-7))
+  dbg(nested(-7))
+  dbg(joined([1, 2, 3]))
+  dbg(joined([1, 0, 3]))
+  dbg(signature(-6))
+  dbg(parity(4))
+  dbg(parity(5))
+  dbg(sides([1, 2, 3, 4, 5], 2))
+  dbg(sides([1], 2))
+  dbg(records(4, ""))
+  dbg(kept(2))
+  dbg(kept(3))
+  dbg(steps(State(seen: [], label: "l#{1}", count: 0), 10))
+  with SystemClock {
+    dbg(waits(p, 5, ""))
+  }
+  dbg(units(-3) * 10 + units(3))
+  dbg(or_zero(5))
+  dbg(or_zero(0))
+  m = Map.empty().insert(1, "one").insert(2, "two")
+  dbg(m.get(1).or("none"))
+  dbg(m.get(3).or("none"))
+  ()
+}

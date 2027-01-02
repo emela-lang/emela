@@ -58,10 +58,11 @@ LIR (after lowering; heap passes after reference counting)
                     passes: cells stored in the record they are a field
                     of, loops over arrays without the tests that are
                     known to hold (before reference counting), SRA of
-                    tuples and records, reads of a product moved before
-                    a field of it is consumed, rc cleanup with the borrow
-                    elision, DCE, borrow inference, switch normalisation,
-                    removal of frames that only return, and closure
+                    tuples and records, functions that return the parts of
+                    a value, reads of a product moved before a field of it
+                    is consumed, rc cleanup with the borrow elision, DCE,
+                    borrow inference, switch normalisation, removal of
+                    frames that only return, and closure
                     devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
                     its measured size cost has no measured runtime gain.
@@ -639,6 +640,39 @@ Measured with the same programs as above, on top of `cell_fields` (25 runs): the
 consumer of a `Queue` take 0.93 of the CPU time on native and 0.91 on WASM, with 6.5% fewer
 instructions. The number of instructions of the two others changes by less than 0.5%.
 
+### Results without a cell
+
+A function that returns `Some(v)`, a tuple or a record makes a cell that most callers read once and
+free. `multi_return` rewrites direct-only, non-suspending functions in place (after `closure_sra`,
+before reference counting) to return up to 2 words of parts directly: a small struct in C and
+multiple results in WASM. The limit is 2 because x86-64 System V and AAPCS64 return a two-word
+struct in registers (above that it spills through memory), and raising the limit to 4 showed no
+further speedup. An optional value puts a `Bool` in front and uses reference-free static constants
+when absent, so `reuse` drops nothing on the absent arm.
+
+Functions that may be called indirectly (including `main` and `@test` roots), return a mutable
+record (`EnumDef::is_mutable`), or return something other than a constructor or another rewritten
+call keep their cell. If only some callers need the whole value, those rebuild the cell after the
+call, except when the function takes its own return type and would lose `reuse`. Because backends
+already hold small tuples and records by value on native, the pass mainly saves `Option` cells and
+reference-bearing records on WASM. C emits `return g(args);` when results are forwarded unchanged
+without a failure check.
+
+Measured on x86-64 (limit 2 vs 0; native shows the median over 12–14 link layouts and the default
+`emela build` binary; WASM is the median of 5–7 alternating runs):
+
+| Program | Allocations (native) | Native (layouts / as built) | WASM |
+|---|---|---|---|
+| `Std.Bytes` hex and base64 decoding | 1,017,694 to 848,404 | 1.09x / 1.08x | 1.09x |
+| scanner returning a record with a `String` | 4, unchanged | 1.06x / 1.05x | 2.17x |
+| search of a tree that mostly finds nothing | 8,002 to 2 | 1.07x / 0.78x | 0.99x |
+| parser returning a value and the rest | 176, unchanged | 1.08x / 0.93x | 1.04x |
+
+The C source of 324 corpus programs shrinks by 0.07% and the WASM of 246 by 0.14% (max +1.3%).
+`Option.or` (kept unexpanded for fusion) and `escape` joins that supply a replacement value still
+box their results, and a function that would otherwise reuse a cell of a different type with the
+same slot count can allocate one extra cell for a boxing caller (0 of 73 changed corpus programs).
+
 ## Terms
 
 | Term | Meaning |
@@ -726,7 +760,7 @@ The C and WASM backends uphold four representation invariants on top of the Heap
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), cells stored in the record they are a field of (`cell_fields`), SRA of tuples and records, reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference, switch normalisation (E4) and the removal of frames that only return (`tail_suspend`), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), cells stored in the record they are a field of (`cell_fields`), SRA of tuples and records, functions that return the parts of a value (`multi_return`), reads of a product moved before a field of it is consumed (`field_reads`), rc cleanup with the borrow elision, DCE, borrow inference, switch normalisation (E4) and the removal of frames that only return (`tail_suspend`), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/prepare.rs`](../crates/emela-lir/src/prepare.rs) | The shared pipeline from lowered Core IR to the `RefCounted` Heap IR for native backends, with validation supplied as a callback. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-lir/src/analysis/values.rs`](../crates/emela-lir/src/analysis/values.rs) | Layer 6 by-value representation analysis (`Values`), shared by the C and WASM backends; parameterised by `Options` for their differences and `all_scalar` for flattened leaf layouts. |
