@@ -1,6 +1,6 @@
 //! `Std.Process` (`[api.std.process]`) through `emela test` and `emela run` on each target: the
-//! arguments after `--`, standard input, and what both give under `emela test`. The programs are
-//! in `process/`.
+//! arguments after `--`, the environment, standard input, and what they give under `emela test`.
+//! The programs are in `process/`.
 //!
 //! Each check is a test per target, declared with [`on_targets`]. JS always runs. C runs when the
 //! C compiler starts (`EMELA_CC` or `cc`), and WASM when wasmtime 49 or later starts
@@ -227,6 +227,38 @@ fn args_are_the_arguments_after_double_dash(target: &str) {
         text(&out.stdout),
         "[]\nTrue\n[None, None, None, None]\n",
         "{target}"
+    );
+}
+
+on_targets!(the_environment_is_the_one_of_the_command, js, native, wasm);
+
+/// A program has the environment variables of `emela run` and `emela test` on every target
+/// (`[api.std.env]`, `[target.wasm.run]`): one that is set, one that is empty and one that is
+/// not set.
+fn the_environment_is_the_one_of_the_command(target: &str) {
+    let project = Project::new("environment", include_str!("process/environment.emel"));
+    let emela = |command: &str| {
+        project
+            .emela(&[command, "--target", target].map(std::ffi::OsStr::new))
+            .env("EMELA_TEST_SET", "hello")
+            .env("EMELA_TEST_EMPTY", "")
+            .env_remove("EMELA_TEST_UNSET")
+            .output()
+            .unwrap()
+    };
+    let run = emela("run");
+    assert_eq!(
+        text(&run.stdout),
+        "[Some(\"hello\"), Some(\"\"), None]\n",
+        "{target}: {}",
+        text(&run.stderr)
+    );
+    let test = emela("test");
+    assert!(
+        test.status.success(),
+        "{target}: {}{}",
+        text(&test.stdout),
+        text(&test.stderr)
     );
 }
 

@@ -688,7 +688,7 @@ fn an_http_service() {
     assert_eq!(answer["output"]["http_service"], true);
     assert_eq!(
         answer["output"]["wasmtime"]["args"],
-        json!(["serve", "-S", "p3=y,cli=y"])
+        json!(["serve", "-S", "p3=y,cli=y,inherit-env=y"])
     );
     let answer = ask_ok(dir.path(), &["emit", "--target", "wasm", "--tests"]);
     assert_eq!(answer["output"]["wasmtime"]["args"][0], "run");

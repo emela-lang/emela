@@ -626,10 +626,10 @@ fn word_ne(ins: &mut InstructionSink, j: u32) {
 /// `if (the list is loaded and empty) { return absent }`: the answer of every lookup when the
 /// host exposes no variables.
 ///
-/// An empty environment is the common answer of a lookup (`emela run` and `emela test` pass no
-/// `--env`), and the probe below costs more than the guard: this skips the call into `env_find`
-/// and the table. The length means nothing before the first lookup has fetched the list, so the
-/// guard waits for `G_ENV_LOADED`.
+/// A host that was not told to pass variables (`wasmtime run` without `--env` or `-S inherit-env`)
+/// answers every lookup with an empty environment, and the probe below costs more than the guard:
+/// this skips the call into `env_find` and the table. The length means nothing before the first
+/// lookup has fetched the list, so the guard waits for `G_ENV_LOADED`.
 fn guard_empty(ins: &mut InstructionSink, absent: u32) {
     ins.global_get(G_ENV_LOADED);
     ins.if_(BlockType::Empty);

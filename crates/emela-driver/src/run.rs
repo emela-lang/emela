@@ -242,6 +242,9 @@ pub fn wasmtime_program() -> PathBuf {
 /// The output is a component exporting `wasi:cli/run@0.3.0`; p3 is not enabled by every
 /// wasmtime version, so the flag is explicit even where it is currently the default.
 ///
+/// wasmtime hides the environment variables from a component by default. `inherit-env` shows it
+/// those of the command, which the JS host and the C executable inherit (`[target.wasm.run]`).
+///
 /// The program's work directory is preopened (the `--dir` equivalent), so `Std.FileSystem` sees
 /// the same directory the JS and C runs use. The path is the child's work directory (see
 /// [`with_program_cwd`]) or `.` when the driver did not set one; the guest resolves relative
@@ -268,7 +271,7 @@ pub(crate) fn wasmtime_run_args() -> Vec<OsString> {
     // The child's work directory is the root `Std.FileSystem` resolves relative paths
     // against. It is passed as an absolute path (see `preopen_dir`) so changing the child's
     // directory cannot resolve it a second time.
-    ["run", "-S", "p3=y", "--dir"]
+    ["run", "-S", "p3=y,inherit-env=y", "--dir"]
         .into_iter()
         .map(OsString::from)
         .chain([preopen_dir().into_os_string()])
@@ -277,7 +280,9 @@ pub(crate) fn wasmtime_run_args() -> Vec<OsString> {
 
 /// [`wasmtime_run_args`] for an HTTP service. The arguments written after `--` follow them.
 pub(crate) fn wasmtime_serve_args() -> Vec<OsString> {
-    ["serve", "-S", "p3=y,cli=y"].map(OsString::from).to_vec()
+    ["serve", "-S", "p3=y,cli=y,inherit-env=y"]
+        .map(OsString::from)
+        .to_vec()
 }
 
 /// The oldest wasmtime major version that runs WASI 0.3 components with `-S p3=y`.
@@ -512,8 +517,8 @@ pub(crate) fn wasmtime_command(
     )
 }
 
-/// The command that serves the HTTP service `entry` with `wasmtime serve -S p3=y,cli=y`
-/// (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
+/// The command that serves the HTTP service `entry` with
+/// `wasmtime serve -S p3=y,cli=y,inherit-env=y` (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
 /// too old.
 pub(crate) fn wasmtime_serve_command(
     entry: &Path,
