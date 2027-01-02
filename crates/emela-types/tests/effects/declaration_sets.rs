@@ -207,6 +207,51 @@ fn parts(late: Bool) -> Split[{}, Missing] {
     ));
 }
 
+/// Of set type parameters with a constraint, those that have to be `Pure` come after those that have
+/// to be `Immediate`, in either order of declaration: `Log` goes into `R`. `Clock` may suspend, so
+/// neither can take it (E4302).
+#[test]
+fn a_pure_set_parameter_takes_an_element_last() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+effect Log {
+  fn info(text: String) -> ()
+}
+
+effect Clock {
+  suspend fn wait() -> ()
+}
+
+type Node[M](mount: fn() -> () fails {} uses { M })
+
+fn pure_first[Q: Pure, R: Immediate](node: Node[{ Q, R }]) -> () {
+  ()
+}
+
+fn pure_last[R: Immediate, Q: Pure](node: Node[{ Q, R }]) -> () {
+  ()
+}
+
+fn unconstrained[Q: Pure, R: Immediate, M](node: Node[{ Q, R, M }]) -> () {
+  ()
+}
+
+fn logs(node: Node[Log]) -> () {
+  pure_first(node)
+  pure_last(node)
+}
+
+fn waits(node: Node[Clock]) -> () {
+  unconstrained(node)
+}
+
+fn neither(node: Node[Clock]) -> () {
+  pure_first(node)
+}
+"#
+    ));
+}
+
 /// What no set type parameter can take is still an error: `Clock` with only an `Immediate` one
 /// (E4302), and an effect that the result type does not have (E4301).
 #[test]
