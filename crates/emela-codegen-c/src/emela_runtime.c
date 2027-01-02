@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <locale.h>
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
@@ -22,6 +23,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 
 /* The exit codes of `[cmd]`. */
 #define EM_EXIT_ERROR 1
@@ -1505,6 +1509,18 @@ static void em_next_decimal(const char *s, char *out, size_t size) {
   }
 }
 
+/* Makes "C" the locale of this thread and returns the one it replaces, to be given back with
+ * `uselocale`. `snprintf` and `strtod` write and read the decimal point of the locale, which host
+ * code may have changed with `setlocale`; the text of a Float always has `.` (spec 10.6). */
+static locale_t em_use_c_locale(void) {
+  static locale_t c = (locale_t)0;
+  if (c == (locale_t)0) {
+    c = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+    if (c == (locale_t)0) em_out_of_memory();
+  }
+  return uselocale(c);
+}
+
 /* JS `Number.prototype.toString` (the shortest digits that read back as the same number), with
  * `.0` added to a finite integral value (`[trait.builtin]`). For a precision p, `%.*e` writes the
  * nearest p-digit decimal, but that is not always the shortest round-tripping one. At a power
@@ -1538,6 +1554,7 @@ static void em_format_float(double x, char *out, size_t size) {
   bool normal = ((bits >> 52) & 0x7ff) != 0;
   bool power_of_two = (bits & ((1ULL << 52) - 1)) == 0 && normal;
   char buf[40], up[40];
+  locale_t locale = em_use_c_locale();
   for (int p = normal ? 15 : 1; p <= 17; p++) {
     snprintf(buf, sizeof buf, "%.*e", p - 1, x);
     if (strtod(buf, NULL) == x) break;
@@ -1548,6 +1565,7 @@ static void em_format_float(double x, char *out, size_t size) {
       break;
     }
   }
+  uselocale(locale);
   /* buf is `[-]d[.ddd]e(+|-)xx`. */
   const char *q = buf;
   bool negative = *q == '-';
@@ -1633,7 +1651,9 @@ em_ref em_float_parse(em_ref s) {
   }
   if (!ok) return EM_NONE;
   em_word w;
+  locale_t locale = em_use_c_locale();
   w.f = strtod(p, NULL);
+  uselocale(locale);
   return em_some(w, false);
 }
 
