@@ -815,6 +815,10 @@ syntax → resolve → types → core ─────────────→
 
 ## Contributing
 
+Emela does not accept pull requests from outside the team yet. Bug reports are
+welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md). The rest of this section is
+for building Emela and working on it.
+
 ```sh
 cargo build
 cargo test
